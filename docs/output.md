@@ -650,9 +650,10 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
 | `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, or one `kid` on two different keys of one key type. The message names each problem by its members' positions. `--key-set-checks lenient` reports each as a warning instead. |
+| `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. |
 
-The key set is read by verify alone; inspect ignores `--key-set`, as it ignores the other
-key options.
+The key set and `--algorithms` are read by verify alone; inspect ignores them, as it
+ignores the other key options.
 
 ```bash
 vcrd --format json --no-such-flag 2>/dev/null | jq '{status, exit_code, error: .error.code, verify: .phases.verify}'

@@ -405,6 +405,23 @@ mod tests {
         }
     }
 
+    /// Every algorithm the suite names, the ones it implements and the ones whose key
+    /// types it knows, is one an allowlist may name (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-11-28).
+    #[test]
+    fn every_algorithm_the_suite_names_is_registered() {
+        let named = Jws
+            .algorithms()
+            .iter()
+            .chain(KEY_TYPES.iter().map(|(algorithm, _, _)| algorithm));
+        for algorithm in named {
+            assert!(
+                crate::JWS_ALGORITHMS.contains(algorithm),
+                "{algorithm} is not in JWS_ALGORITHMS"
+            );
+        }
+    }
+
     /// Unsupported and rejected are reported independently (ARCHITECTURE §8).
     #[test]
     fn reports_an_unimplemented_extension_and_alg_none_together() {
