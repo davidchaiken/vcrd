@@ -1131,7 +1131,9 @@ while features are being added. The tasks known so far:
 - *The standards vcrd implements*, checked for updates, especially the cryptographic
   suites; and the registries and data it depends on: IANA's JOSE algorithm registry (the
   allowlist), the multicodec table (`did:key` codecs) and, from milestone 5, the pinned
-  JSON-LD contexts.
+  JSON-LD contexts. Even if IANA's JOSE algorithm registry (the allowlist) hasn't changed,
+  the date in JWS_ALGORITHMS_READ in vcrd-core::algorithms needs to be updated to reflect
+  the latest time that the standard was checked.
 - *Checking the debugger*: that the lldb the guide uses still shows vcrd's values as vcrd
   reports them, on macOS and on Linux. Milestone 2's slice 4 found that, with Rust 1.99.1's
   formatters, only CodeLLDB's lldb did, and that comparing the two platforms is not

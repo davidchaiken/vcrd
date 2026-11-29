@@ -154,8 +154,8 @@ impl fmt::Display for AllowlistError {
                     .collect();
                 write!(
                     f,
-                    "{}. The names that may be allowed are IANA's JWS algorithms, as vcrd read \
-                     its registry on {JWS_ALGORITHMS_READ}, except none: {}",
+                    "{}. Names allowed (but not necessarily supported) are IANA's JWS algorithms as \
+                     of {JWS_ALGORITHMS_READ}: {}",
                     problems.join("; "),
                     allowable.join(", ")
                 )
