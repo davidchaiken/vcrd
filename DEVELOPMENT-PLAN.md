@@ -853,11 +853,13 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   and no other verifier reads the allowlist, which is why `verify.caller_key_alg_alias`
   exists for a key set member's `alg`.
 - *Key set members.* The allowlist and a member's own `alg` are independent. When the
-  algorithm itself blocks every proof, unsupported or not allowed, the refused key that
-  stands in stays, and `verify.caller_key_not_found` is not reported: its claim, that no
-  member's key gives a correct proof, was not tested. The algorithm's finding says why the
-  deciding key has no proof. This changes an unsupported algorithm's output too, shown
-  failing first.
+  algorithm itself blocks every proof, the refused key that stands in stays, and
+  `verify.caller_key_not_found` is not reported: its claim, that no member's key gives a
+  correct proof, was not tested. The algorithm's finding says why no key has a proof.
+  This changes an unsupported algorithm's output too, shown failing first. Round (b)
+  applied it to every refusal of the algorithm itself, since none tests a member's key:
+  missing, not a name, `none`, unsupported, and not allowed. With `none` and a key set
+  that chooses no member, the exit code is then 4, the input's, where it was 5.
 - *Tests,* with expectations from rules. The rule in core: every registered name and one
   unregistered, against no list, each single name, the supported set, and every
   registered name but `none`. `AlgorithmAllowlist::new`: each registered name but `none`

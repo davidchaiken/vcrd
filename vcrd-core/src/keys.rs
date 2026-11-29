@@ -484,11 +484,15 @@ pub(crate) fn resolve(hints: &KeyHints) -> Resolution {
 }
 
 /// What the caller's key set gives one proof: the declared algorithm, by name, whether
-/// it takes a key of a type, and whether cryptographic secrets may be shown.
+/// it takes a key of a type, whether the suite refuses the algorithm itself, and whether
+/// cryptographic secrets may be shown.
 pub(crate) struct CallerKeys<'a, F: Fn(KeyType<'_>) -> bool> {
     pub set: &'a KeySet,
     pub algorithm: Option<&'a str>,
     pub takes: F,
+    /// The suite refuses the declared algorithm whatever the key, so no member's proof
+    /// is made.
+    pub algorithm_refused: bool,
     pub show_secrets: bool,
 }
 
@@ -609,7 +613,8 @@ pub(crate) fn choose_caller_key<F: Fn(KeyType<'_>) -> bool>(
             .filter(|&i| standings.iter().any(|s| s.eligible && s.key == Some(i)))
             .or_else(|| sole_eligible_key(&standings, caller, resolution)),
     };
-    let consulted = chosen.unwrap_or_else(|| stand_in(header_kid, resolution));
+    let consulted =
+        chosen.unwrap_or_else(|| stand_in(header_kid, caller.algorithm_refused, resolution));
     let keys = std::mem::take(&mut resolution.keys);
     let mut first = None;
     let mut rest = Vec::with_capacity(keys.len());
@@ -797,13 +802,23 @@ fn sole_eligible_key<F: Fn(KeyType<'_>) -> bool>(
 }
 
 /// The refused caller-supplied key that stands in when none is chosen, so that the rules
-/// never fall back to the issuer key alone, with the finding that says why.
-fn stand_in(header_kid: Option<String>, resolution: &mut Resolution) -> usize {
-    resolution.findings.push(Finding::error(
-        Phase::Verify,
-        Attribution::Policy,
-        FindingDetail::CallerKeyNotFound { kid: header_kid },
-    ));
+/// never fall back to the issuer key alone, with the finding that says why. When the
+/// suite refuses the algorithm itself, no member's proof was made, so the finding's claim,
+/// that no member's key gives a correct proof, was not tested: the suite's finding says
+/// why the key has no proof instead (DEVELOPMENT-PLAN.md, milestone 2, decided
+/// 2026-11-28).
+fn stand_in(
+    header_kid: Option<String>,
+    algorithm_refused: bool,
+    resolution: &mut Resolution,
+) -> usize {
+    if !algorithm_refused {
+        resolution.findings.push(Finding::error(
+            Phase::Verify,
+            Attribution::Policy,
+            FindingDetail::CallerKeyNotFound { kid: header_kid },
+        ));
+    }
     let report = KeyReport {
         refused: Some(Refusal::CallerKeyNotFound),
         ..KeyReport::new(KeySource::CallerSupplied)
@@ -1248,6 +1263,7 @@ mod tests {
                 set: &set,
                 algorithm: Some("Ed25519"),
                 takes: |_: KeyType<'_>| true,
+                algorithm_refused: false,
                 show_secrets: false,
             };
             let hints = KeyHints {

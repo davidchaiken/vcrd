@@ -4,7 +4,8 @@
 #[cfg(test)]
 mod support;
 
-use support::{EXAMPLE, NOW, json, vcrd};
+use serde_json::json;
+use support::{EXAMPLE, NOW, fixture, json, vcrd};
 use vcrd_core::AlgorithmAllowlist;
 
 /// Each value of `--algorithms` that cannot be an allowlist, with its names split at the
@@ -82,6 +83,76 @@ fn registered_names_are_accepted() {
             "Ed25519,EdDSA",
         ]),
         0,
+    );
+}
+
+/// When the declared algorithm itself blocks every proof, no member's proof is made, so
+/// `verify.caller_key_not_found`, which says that no member's key gives a correct proof,
+/// is not reported. The refused key that stands in is still listed, and the algorithm's
+/// finding says why no key has a proof (DEVELOPMENT-PLAN.md, milestone 2, decided
+/// 2026-11-28); which key decides is the rules' (ARCHITECTURE §8), and with a `did:key`
+/// issuer it is the issuer key. With `--key-set-checks lenient`, all three members of the example key set
+/// are eligible to the credential that names one of them, so none is chosen alone; to
+/// the other two credentials, none is eligible. The exit code is the algorithm finding's
+/// attribution's (ARCHITECTURE §6).
+#[test]
+fn the_algorithm_not_a_member_explains_why_no_proof_was_made() {
+    let key_set = fixture("key-set-kid.jwks.json");
+    for (credential, extra, refusal, exit) in [
+        (
+            "key-set-kid.jwt",
+            &["--algorithms", "ES256"][..],
+            "verify.algorithm_not_allowed",
+            5,
+        ),
+        ("alg-ed448.jwt", &[][..], "verify.algorithm_unsupported", 6),
+        ("alg-none.jwt", &[][..], "verify.algorithm_none", 4),
+    ] {
+        let out = json(
+            vcrd()
+                .args(["verify", &fixture(credential), "--now", NOW])
+                .args(["--key-set", &key_set, "--key-set-checks", "lenient"])
+                .args(extra),
+            exit,
+        );
+        let errors: Vec<&str> = out["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "error")
+            .map(|f| f["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(errors, [refusal], "{credential}");
+        let provenance = &out["proofs"][0]["key_provenance"];
+        let keys = provenance["keys"].as_array().unwrap();
+        let stand_in = keys
+            .iter()
+            .filter(|k| k["kinds"] == json!(["caller_supplied"]) && k["refused"] == "not_found");
+        assert_eq!(stand_in.count(), 1, "{credential} {provenance}");
+        assert!(
+            keys.iter().all(|k| k["proof"] == "not_attempted"),
+            "{credential} {provenance}"
+        );
+    }
+}
+
+/// In `text`, the refused key that stands in is described without a claim about the
+/// members' proofs, which may not have been made; the findings say why no member was
+/// chosen (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28). For `none`, no member's
+/// proof is made.
+#[test]
+fn text_describes_the_key_that_stands_in_without_a_claim_about_proofs() {
+    let output = vcrd()
+        .args(["verify", &fixture("alg-none.jwt"), "--now", NOW])
+        .args(["--key-set", &fixture("key-set-kid.jwks.json")])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains(
+            "caller-supplied key; proof not attempted; refused: no key set member is chosen"
+        ),
+        "{text}"
     );
 }
 

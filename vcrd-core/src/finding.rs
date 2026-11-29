@@ -330,6 +330,12 @@ pub enum FindingDetail {
         declared: String,
         supported: Vec<&'static str>,
     },
+    /// The caller's allowlist does not allow the declared algorithm, so no proof is made
+    /// with it (REQUIREMENTS §10). `allowed` is the caller's list.
+    AlgorithmNotAllowed {
+        declared: String,
+        allowed: Vec<&'static str>,
+    },
     /// The declared algorithm's name is deprecated: new deployments should use its
     /// replacement (RFC 9864 §4.4). RFC 9864 sets no rule for a verifier, so this is
     /// information. `replacement` is the name that replaces it for the key used, and
@@ -546,6 +552,20 @@ pub enum FindingDetail {
 }
 
 impl FindingDetail {
+    /// Whether the finding refuses the declared algorithm itself, whatever the key, so
+    /// that no proof is made with any key (DEVELOPMENT-PLAN.md, milestone 2, decided
+    /// 2026-11-28).
+    pub fn refuses_algorithm(&self) -> bool {
+        matches!(
+            self,
+            FindingDetail::AlgorithmMissing
+                | FindingDetail::AlgorithmInvalid { .. }
+                | FindingDetail::AlgorithmNone
+                | FindingDetail::AlgorithmUnsupported { .. }
+                | FindingDetail::AlgorithmNotAllowed { .. }
+        )
+    }
+
     /// The stable code for this condition.
     pub fn code(&self) -> &'static str {
         match self {
@@ -615,6 +635,7 @@ impl FindingDetail {
             FindingDetail::AlgorithmInvalid { .. } => "verify.algorithm_invalid",
             FindingDetail::AlgorithmNone => "verify.algorithm_none",
             FindingDetail::AlgorithmUnsupported { .. } => "verify.algorithm_unsupported",
+            FindingDetail::AlgorithmNotAllowed { .. } => "verify.algorithm_not_allowed",
             FindingDetail::AlgorithmDeprecated { .. } => "verify.algorithm_deprecated",
             FindingDetail::SignatureLength { .. } => "verify.signature_length",
             FindingDetail::SignatureInvalid { .. } => "verify.signature_invalid",

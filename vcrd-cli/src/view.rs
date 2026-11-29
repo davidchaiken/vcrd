@@ -830,6 +830,11 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "declared": declared,
             "supported": supported,
         }),
+        FindingDetail::AlgorithmNotAllowed { declared, allowed } => json!({
+            "type": "algorithm_not_allowed",
+            "declared": declared,
+            "allowed": allowed,
+        }),
         FindingDetail::SignatureLength {
             algorithm,
             expected,
