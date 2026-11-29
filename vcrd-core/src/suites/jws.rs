@@ -7,6 +7,7 @@
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 
+use crate::algorithms::AlgorithmAllowlist;
 use crate::context::Context;
 use crate::document::DeclaredAlgorithm;
 use crate::finding::{Attribution, Finding, FindingDetail, Severity};
@@ -63,7 +64,7 @@ impl ProofSuite for Jws {
             .any(|&(a, kty, crv)| a == algorithm && kty == key.kty && crv == key.crv)
     }
 
-    fn verify(&self, input: &ProofInput<'_>, _ctx: &Context) -> (ProofOutcome, Vec<Finding>) {
+    fn verify(&self, input: &ProofInput<'_>, ctx: &Context) -> (ProofOutcome, Vec<Finding>) {
         let ProofInput::Jws {
             algorithm,
             signing_input,
@@ -90,31 +91,60 @@ impl ProofSuite for Jws {
                 },
             ));
         }
-        // The declared algorithm is checked, never obeyed (ARCHITECTURE §8).
-        let accepted = match algorithm {
-            None => Err((Attribution::Input, FindingDetail::AlgorithmMissing)),
-            Some(DeclaredAlgorithm::NotAName { found }) => Err((
-                Attribution::Input,
-                FindingDetail::AlgorithmInvalid { found },
-            )),
+        // The declared algorithm is checked, never obeyed (ARCHITECTURE §8): whether the
+        // suite implements it and whether the caller allows it, independently, each
+        // refusal reported (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
+        let (supported, refusals) = match algorithm {
+            None => (
+                None,
+                vec![(Attribution::Input, FindingDetail::AlgorithmMissing)],
+            ),
+            Some(DeclaredAlgorithm::NotAName { found }) => (
+                None,
+                vec![(
+                    Attribution::Input,
+                    FindingDetail::AlgorithmInvalid { found },
+                )],
+            ),
             Some(DeclaredAlgorithm::Name(name)) => match name.as_str() {
                 // Always rejected, never a policy question (ARCHITECTURE §8).
-                "none" => Err((Attribution::Input, FindingDetail::AlgorithmNone)),
-                ED25519 => Ok(ED25519),
-                EDDSA => Ok(EDDSA),
-                declared => Err((
-                    Attribution::Vcrd,
-                    FindingDetail::AlgorithmUnsupported {
-                        declared: declared.to_owned(),
-                        supported: self.algorithms().to_vec(),
-                    },
-                )),
+                "none" => (
+                    None,
+                    vec![(Attribution::Input, FindingDetail::AlgorithmNone)],
+                ),
+                declared => {
+                    let supported = self.algorithms().iter().copied().find(|&a| a == declared);
+                    let mut refusals = Vec::new();
+                    if supported.is_none() {
+                        refusals.push((
+                            Attribution::Vcrd,
+                            FindingDetail::AlgorithmUnsupported {
+                                declared: declared.to_owned(),
+                                supported: self.algorithms().to_vec(),
+                            },
+                        ));
+                    }
+                    if let Some(allowlist) = ctx.algorithms()
+                        && !allows(allowlist, declared, *key)
+                    {
+                        refusals.push((
+                            Attribution::Policy,
+                            FindingDetail::AlgorithmNotAllowed {
+                                declared: declared.to_owned(),
+                                allowed: allowlist.names().to_vec(),
+                            },
+                        ));
+                    }
+                    (supported, refusals)
+                }
             },
         };
-        let algorithm = match accepted {
-            Ok(algorithm) => algorithm,
-            Err((attribution, detail)) => {
-                findings.push(Finding::error(Phase::Verify, attribution, detail));
+        let algorithm = match supported {
+            Some(algorithm) if refusals.is_empty() => algorithm,
+            _ => {
+                findings.extend(refusals.into_iter().map(|(attribution, detail)| {
+                    Finding::error(Phase::Verify, attribution, detail)
+                }));
                 return (ProofOutcome::NotAttempted, findings);
             }
         };
@@ -135,6 +165,18 @@ impl ProofSuite for Jws {
         findings.extend(signature_findings);
         (outcome, findings)
     }
+}
+
+/// Whether the caller's allowlist allows the declared algorithm. `EdDSA` and `Ed25519` are
+/// one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864 §2.2), so either name in the
+/// list allows either. With no key, the declared name is taken as Ed25519's, the only
+/// curve vcrd verifies EdDSA with (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
+fn allows(allowlist: &AlgorithmAllowlist, declared: &str, key: Option<&PublicKey>) -> bool {
+    let eddsa = |name: &str| name == ED25519 || name == EDDSA;
+    let ed25519_key = key.is_none_or(|PublicKey::Ed25519(_)| true);
+    let names = allowlist.names();
+    names.contains(&declared)
+        || (ed25519_key && eddsa(declared) && names.iter().any(|&name| eddsa(name)))
 }
 
 fn not_attempted(attribution: Attribution, detail: FindingDetail) -> (ProofOutcome, Vec<Finding>) {
@@ -234,6 +276,41 @@ mod tests {
         signature: &[u8],
         critical: &[String],
     ) -> (ProofOutcome, Vec<Finding>) {
+        let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH)).build();
+        verify_in(algorithm, signing_input, signature, critical, true, &ctx)
+    }
+
+    /// RFC 8037 A.5's signing input and signature under `algorithm`, with A.5's key or
+    /// none, the caller's allowlist given or not.
+    fn verify_allowed(
+        algorithm: &str,
+        allowlist: Option<&AlgorithmAllowlist>,
+        with_key: bool,
+    ) -> (ProofOutcome, Vec<Finding>) {
+        let mut builder = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH));
+        if let Some(allowlist) = allowlist {
+            builder = builder.algorithms(allowlist.clone());
+        }
+        let signature = URL_SAFE_NO_PAD.decode(SIGNATURE).unwrap();
+        let input = SIGNING_INPUT.as_bytes();
+        verify_in(
+            Some(algorithm),
+            input,
+            &signature,
+            &[],
+            with_key,
+            &builder.build(),
+        )
+    }
+
+    fn verify_in(
+        algorithm: Option<&str>,
+        signing_input: &[u8],
+        signature: &[u8],
+        critical: &[String],
+        with_key: bool,
+        ctx: &Context,
+    ) -> (ProofOutcome, Vec<Finding>) {
         let key: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
         let key = PublicKey::Ed25519(VerifyingKey::from_bytes(&key).unwrap());
         let algorithm = algorithm.map(|name| DeclaredAlgorithm::Name(name.to_owned()));
@@ -242,10 +319,9 @@ mod tests {
             signing_input,
             signature,
             critical,
-            key: Some(&key),
+            key: with_key.then_some(&key),
         };
-        let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH)).build();
-        Jws.verify(&input, &ctx)
+        Jws.verify(&input, ctx)
     }
 
     /// The declared algorithm reaches the suite apart from the signing input, so A.4's
@@ -402,6 +478,97 @@ mod tests {
                 takes,
                 "{algorithm} {kty} {crv:?}"
             );
+        }
+    }
+
+    /// Every algorithm the suite names, the ones it implements and the ones whose key
+    /// types it knows, is one an allowlist may name (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-11-28).
+    #[test]
+    fn every_algorithm_the_suite_names_is_registered() {
+        let named = Jws
+            .algorithms()
+            .iter()
+            .chain(KEY_TYPES.iter().map(|(algorithm, _, _)| algorithm));
+        for algorithm in named {
+            assert!(
+                crate::JWS_ALGORITHMS.contains(algorithm),
+                "{algorithm} is not in JWS_ALGORITHMS"
+            );
+        }
+    }
+
+    /// The allowlist's rule (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28), stated
+    /// once here: `none` is the input's error alone, never a policy question; otherwise an
+    /// algorithm the suite does not implement is unsupported, and one the caller's list
+    /// does not allow is not allowed, after it; either means no proof. `EdDSA` and
+    /// `Ed25519` are one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864 §2.2), and
+    /// for no key, taken as Ed25519's. Otherwise A.5's signature verifies under either
+    /// name. Checked for every registered name and one that is not, against no list, each
+    /// name alone, the supported set and every name that may be allowed, with A.5's key
+    /// and with none.
+    #[test]
+    fn checks_support_and_the_allowlist_independently() {
+        let allowable: Vec<&str> = crate::JWS_ALGORITHMS
+            .iter()
+            .copied()
+            .filter(|&name| name != "none")
+            .collect();
+        let mut lists = vec![None];
+        lists.extend(
+            allowable
+                .iter()
+                .map(|&name| Some(AlgorithmAllowlist::new([name]).unwrap())),
+        );
+        lists.push(Some(AlgorithmAllowlist::new(Jws.algorithms()).unwrap()));
+        lists.push(Some(AlgorithmAllowlist::new(&allowable).unwrap()));
+        let eddsa = |name: &str| [ED25519, EDDSA].contains(&name);
+        let declared_names = crate::JWS_ALGORITHMS
+            .iter()
+            .copied()
+            .chain(["X-unregistered"]);
+        for declared in declared_names {
+            for list in &lists {
+                for with_key in [true, false] {
+                    let allowed = list.as_ref().is_none_or(|list| {
+                        let names = list.names();
+                        names.contains(&declared)
+                            || (eddsa(declared) && names.iter().any(|name| eddsa(name)))
+                    });
+                    let mut expected = Vec::new();
+                    if declared == "none" {
+                        expected.push(("verify.algorithm_none", Attribution::Input));
+                    } else {
+                        if !Jws.algorithms().contains(&declared) {
+                            expected.push(("verify.algorithm_unsupported", Attribution::Vcrd));
+                        }
+                        if !allowed {
+                            expected.push(("verify.algorithm_not_allowed", Attribution::Policy));
+                        }
+                    }
+                    let case = format!("{declared} {list:?} key {with_key}");
+                    let (outcome, findings) = verify_allowed(declared, list.as_ref(), with_key);
+                    let errors: Vec<_> = findings
+                        .iter()
+                        .filter(|f| f.severity == Severity::Error)
+                        .map(|f| (f.code, f.attribution))
+                        .collect();
+                    assert_eq!(errors, expected, "{case}");
+                    let correct = matches!(outcome, ProofOutcome::Correct { .. });
+                    assert_eq!(correct, expected.is_empty() && with_key, "{case}");
+                    for finding in &findings {
+                        if let FindingDetail::AlgorithmNotAllowed {
+                            declared: named,
+                            allowed,
+                        } = &finding.detail
+                        {
+                            assert_eq!(named, declared, "{case}");
+                            let names = list.as_ref().map(AlgorithmAllowlist::names);
+                            assert_eq!(Some(allowed.as_slice()), names, "{case}");
+                        }
+                    }
+                }
+            }
         }
     }
 

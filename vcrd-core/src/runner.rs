@@ -222,6 +222,12 @@ fn verify_proofs(
             .as_ref()
             .and_then(DeclaredAlgorithm::name);
         let mut resolution = keys::resolve(&descriptor.key_hints);
+        // The suite's findings without a key: what it says of the algorithm itself, which
+        // no key changes. Reported when no proof decides.
+        let mut keyless = suite.map(|s| s.verify(&proof_input(descriptor, None), ctx));
+        let algorithm_refused = keyless
+            .as_ref()
+            .is_some_and(|(_, f)| f.iter().any(|f| f.detail.refuses_algorithm()));
         let caller = ctx.key_set().map(|set| keys::CallerKeys {
             set,
             algorithm,
@@ -230,6 +236,7 @@ fn verify_proofs(
                     .zip(algorithm)
                     .is_some_and(|(s, a)| s.takes_key(a, key_type))
             },
+            algorithm_refused,
             show_secrets: ctx.designations().shows(LeafClass::Secret),
         });
         if let Some(caller) = &caller {
@@ -294,8 +301,9 @@ fn verify_proofs(
                     .deciding
                     .and_then(|d| resolution.keys.get_mut(d))
                     .and_then(|k| k.proved.take());
-                let (outcome, suite_findings) =
-                    deciding.unwrap_or_else(|| suite.verify(&proof_input(descriptor, None), ctx));
+                let (outcome, suite_findings) = deciding
+                    .or_else(|| keyless.take())
+                    .unwrap_or_else(|| suite.verify(&proof_input(descriptor, None), ctx));
                 findings.extend(suite_findings);
                 outcome
             }

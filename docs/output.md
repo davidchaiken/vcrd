@@ -247,7 +247,7 @@ The findings that say what the keys and proofs show:
 | An issuer key vcrd cannot obtain, while another key decides. | [`verify.issuer_key_not_obtained`](findings.md#verify.issuer_key_not_obtained), a warning; with no other key, [`verify.issuer_method_unsupported`](findings.md#verify.issuer_method_unsupported), an error |
 | No key may decide, and nothing above says why. | [`verify.no_key_material`](findings.md#verify.no_key_material), an error |
 | A refused issuer key. | [`verify.weak_key`](findings.md#verify.weak_key), [`verify.did_key_not_for_signing`](findings.md#verify.did_key_not_for_signing) or [`verify.did_key_codec_unsupported`](findings.md#verify.did_key_codec_unsupported), errors; warnings when the override sets the issuer key aside |
-| No eligible member's key gives a correct proof, and none is chosen to explain why. | [`verify.caller_key_not_found`](findings.md#verify.caller_key_not_found), an error |
+| No eligible member's key gives a correct proof, and none is chosen to explain why; not when the algorithm itself is refused, whose finding then says why no proof was made. | [`verify.caller_key_not_found`](findings.md#verify.caller_key_not_found), an error |
 | A member whose key's proof is correct has its own `alg`, `use` or `key_ops` excluding the algorithm. | [`verify.caller_key_excluded`](findings.md#verify.caller_key_excluded), an error when no eligible member's key gives a correct proof, a warning otherwise |
 | A member whose key's proof is correct has a `kid` that is not the header's. | [`verify.key_set_kid_not_header_kid`](findings.md#verify.key_set_kid_not_header_kid): with `--key-set-checks strict`, as the row above; with `lenient`, a warning |
 | A member whose key's proof is correct has an `alg` naming the algorithm by its other name, `EdDSA` or `Ed25519`. | [`verify.caller_key_alg_alias`](findings.md#verify.caller_key_alg_alias): as the row above |
@@ -650,9 +650,10 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
 | `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, or one `kid` on two different keys of one key type. The message names each problem by its members' positions. `--key-set-checks lenient` reports each as a warning instead. |
+| `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. |
 
-The key set is read by verify alone; inspect ignores `--key-set`, as it ignores the other
-key options.
+The key set and `--algorithms` are read by verify alone; inspect ignores them, as it
+ignores the other key options.
 
 ```bash
 vcrd --format json --no-such-flag 2>/dev/null | jq '{status, exit_code, error: .error.code, verify: .phases.verify}'

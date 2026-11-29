@@ -686,7 +686,10 @@ fn key_phrase(key: &KeyView, with_proof: bool) -> String {
             "type_unsupported" => "a type vcrd cannot use",
             "embedded_key_alone" => "alone, without the opt-in",
             "embedded_keys_differ" => "one of two embedded keys that differ",
-            "not_found" => "no eligible key set member's key gives a correct proof",
+            // No claim about the members' proofs, which are not made when the algorithm
+            // itself is refused; the findings say why (DEVELOPMENT-PLAN.md, milestone 2,
+            // decided 2026-11-28).
+            "not_found" => "no key set member is chosen",
             "excluded_by_member" => "the member's own alg, use or key_ops excludes the algorithm",
             "kid_not_header_kid" => "the member's kid is not the header's",
             "alg_alias" => "the member's alg names the algorithm by its other name",

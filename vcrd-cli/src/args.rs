@@ -100,6 +100,12 @@ pub struct Options {
     /// A warning names the issuer key and its proof's result.
     #[arg(long, global = true)]
     pub allow_key_override: bool,
+    /// The algorithms verify may accept, comma-separated or repeated: IANA's names for
+    /// JWS algorithms, which are case-sensitive. A credential whose algorithm is not
+    /// among them is rejected by policy, and no proof is made with it. Without the flag,
+    /// every algorithm vcrd supports is accepted. `none` is never accepted.
+    #[arg(long, global = true, value_name = "NAMES", value_delimiter = ',')]
+    pub algorithms: Option<Vec<String>>,
 }
 
 /// The values of `--key-set-checks`.

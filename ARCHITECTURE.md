@@ -1014,6 +1014,16 @@ hash of the secret, and the output is often shared more widely than the input.
 - **`none` is always rejected**, and never treated as a policy question.
 - **Unsupported and policy-rejected are evaluated independently**, and both are reported
   when both apply (finding 5).
+- **The caller's policy is an allowlist** of IANA's JWS algorithm names
+  (`vcrd-core/src/algorithms.rs`, with the date they were read): `Context::algorithms`,
+  and `--algorithms` in the CLI. Without one, every supported algorithm is allowed and
+  nothing is rejected by policy. An algorithm the list does not allow is
+  `verify.algorithm_not_allowed`, attributed to the caller's policy, and no proof is made
+  with it, with any key. `EdDSA` and `Ed25519` are one algorithm for an Ed25519 key, so
+  either name allows either. A name outside the registry, and `none`, are caller errors.
+  When the algorithm itself is refused, no member of a key set is tested, so
+  `verify.caller_key_not_found` is not reported (DEVELOPMENT-PLAN.md, milestone 2,
+  decided 2026-11-28).
 - **A critical extension the suite does not implement fails verify**, attributed to vcrd
   (RFC 7515 §4.1.11). The signature is still checked over the usual signing input and its
   outcome reported, for the information. An extension that changes what was signed, as
@@ -1047,7 +1057,7 @@ mechanism and its status:
 
 | Threat | Mechanism | Section | Status |
 |---|---|---|---|
-| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | designed; tested in the prototype |
+| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`; the binding to key type tested with ECDSA, RSA and HMAC in milestone 2 |
 | false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time |
 | false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA; tested by `fixtures/weak-key.jwt` and `small-order-r.jwt` |
 | false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | designed; in the prototype |
@@ -1226,6 +1236,11 @@ change.
   and whether `k256` accepts one, needs reading first. Milestone 2's exit criteria use an
   ES256K credential as the unsupported algorithm, and a `secp256k1-pub` `did:key` as the
   codec vcrd names but cannot use; implementing ES256K moves both to others.
+- **[C5] ML-DSA** (RFC 9964): `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`, registered in
+  IANA's JWS algorithms after [C3]'s decision of 2026-11-13, with RFC 9964's key type
+  `AKP`. An allowlist may name them (DEVELOPMENT-PLAN.md, milestone 2, decided
+  2026-11-28); vcrd does not verify them. Implementing them needs a crate, its audit
+  status for [C1]'s table, and `AKP` keys in key resolution and the thumbprints.
 
 ### [G] Guides
 

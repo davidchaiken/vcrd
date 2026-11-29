@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod algorithms;
 mod context;
 mod document;
 mod finding;
@@ -26,6 +27,9 @@ pub mod suites;
 #[cfg(feature = "vc-jose")]
 mod vcdm;
 
+pub use algorithms::{
+    AlgorithmAllowlist, AllowlistError, JWS_ALGORITHMS, JWS_ALGORITHMS_READ, NameProblem,
+};
 #[cfg(feature = "std-clock")]
 pub use context::SystemClock;
 pub use context::{Clock, Context, ContextBuilder, FixedClock, KeyPolicy, Limits};

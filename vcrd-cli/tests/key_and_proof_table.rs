@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod support;
 
-use helpers::{SETTINGS, check, rows, run, write_inputs};
+use helpers::{SETTINGS, check, check_not_allowed, rows, run, write_inputs};
 
 #[test]
 fn vcrd_agrees_with_every_row_of_the_key_and_proof_table() {
@@ -20,8 +20,8 @@ fn vcrd_agrees_with_every_row_of_the_key_and_proof_table() {
         "no rows in ARCHITECTURE §8's key and proof table"
     );
     for (index, row) in rows.iter().enumerate() {
-        let inputs = write_inputs(index, row);
-        let runs: Vec<_> = SETTINGS.iter().map(|&o| run(&inputs, o)).collect();
+        let inputs = write_inputs("key-and-proof-table", index, row);
+        let runs: Vec<_> = SETTINGS.iter().map(|&o| run(&inputs, o, &[])).collect();
         for (&opt_ins, output) in SETTINGS.iter().zip(&runs) {
             let context = format!(
                 "row {} {} ({}), opt-ins {opt_ins:?}: {}",
@@ -43,6 +43,27 @@ fn vcrd_agrees_with_every_row_of_the_key_and_proof_table() {
                 "{context}\ndiffers from the run with opt-ins {relevant:?}: {}",
                 String::from_utf8_lossy(&runs[without].stdout)
             );
+        }
+    }
+}
+
+/// With the declared algorithm not allowed, no key's proof is made, whatever the row and
+/// the opt-ins (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28). The rows' credentials
+/// are signed with Ed25519, which `--algorithms ES256` does not allow.
+#[test]
+fn with_the_algorithm_not_allowed_no_keys_proof_is_made() {
+    for (index, row) in rows().iter().enumerate() {
+        let inputs = write_inputs("key-and-proof-table-not-allowed", index, row);
+        for opt_ins in SETTINGS {
+            let output = run(&inputs, opt_ins, &["--algorithms", "ES256"]);
+            let context = format!(
+                "row {} {} ({}), opt-ins {opt_ins:?}: {}",
+                row.cells,
+                row.success,
+                row.situation,
+                String::from_utf8_lossy(&output.stdout)
+            );
+            check_not_allowed(row, opt_ins, &output, &context);
         }
     }
 }
@@ -182,6 +203,18 @@ mod helpers {
             self.keys[kind.index()]
         }
 
+        /// The row with the same keys and no proof correct.
+        fn unproved(&self) -> Row {
+            Row {
+                cells: self.cells.clone(),
+                success: self.success.clone(),
+                situation: self.situation.clone(),
+                keys: self.keys,
+                distinct: self.distinct,
+                correct: None,
+            }
+        }
+
         /// Whether the row has both kinds and they are different keys.
         fn differ(&self, a: Kind, b: Kind) -> bool {
             matches!((self.key(a), self.key(b)), (Some(x), Some(y)) if x != y)
@@ -305,7 +338,9 @@ mod helpers {
         key_set: Option<PathBuf>,
     }
 
-    pub fn write_inputs(index: usize, row: &Row) -> Inputs {
+    /// Writes a row's inputs under `name`, which each test gives its own, so that tests
+    /// running at once do not write the same files.
+    pub fn write_inputs(name: &str, index: usize, row: &Row) -> Inputs {
         let (credential, key_set) = table_inputs(&TableRow {
             embedded: row.key(Kind::Embedded),
             issuer: row.key(Kind::Issuer),
@@ -313,7 +348,7 @@ mod helpers {
             signer: row.correct,
         });
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        let path = |extension: &str| dir.join(format!("key-and-proof-table-{index}.{extension}"));
+        let path = |extension: &str| dir.join(format!("{name}-{index}.{extension}"));
         fs::write(path("jwt"), credential).unwrap();
         let key_set = key_set.map(|bytes| {
             fs::write(path("jwks.json"), bytes).unwrap();
@@ -331,13 +366,15 @@ mod helpers {
         pub stdout: Vec<u8>,
     }
 
-    /// `vcrd verify` of a row's inputs, at the tests' clock, with these opt-ins.
-    pub fn run(inputs: &Inputs, (embedded, overriding): OptIns) -> Output {
+    /// `vcrd verify` of a row's inputs, at the tests' clock, with these opt-ins and any
+    /// further arguments.
+    pub fn run(inputs: &Inputs, (embedded, overriding): OptIns, extra: &[&str]) -> Output {
         let mut command = vcrd();
         command
             .arg("verify")
             .arg(&inputs.credential)
-            .args(["--now", NOW, "--format", "json"]);
+            .args(["--now", NOW, "--format", "json"])
+            .args(extra);
         if let Some(key_set) = &inputs.key_set {
             command.arg("--key-set").arg(key_set);
         }
@@ -382,39 +419,8 @@ mod helpers {
         let proof = &out["proofs"][0];
         let provenance = &proof["key_provenance"];
         let keys = provenance["keys"].as_array().unwrap();
-
-        // Each kind of key the row has is in one entry of `keys`, the kinds that are one
-        // key share an entry, and there is no other entry.
-        let entries = KINDS.map(|kind| {
-            let with: Vec<usize> = (0..keys.len())
-                .filter(|&i| {
-                    keys[i]["kinds"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!(kind.name()))
-                })
-                .collect();
-            assert!(with.len() <= 1, "{kind:?} in several keys: {context}");
-            with.first().copied()
-        });
+        let entries = entries(row, keys, context);
         let entry = |kind: Kind| entries[kind.index()];
-        for kind in KINDS {
-            assert_eq!(
-                entry(kind).is_some(),
-                row.key(kind).is_some(),
-                "{kind:?}: {context}"
-            );
-        }
-        for (a, b) in PAIRS {
-            if entry(a).is_some() && entry(b).is_some() {
-                assert_eq!(
-                    entry(a) == entry(b),
-                    row.key(a) == row.key(b),
-                    "{a:?}, {b:?}: {context}"
-                );
-            }
-        }
-        assert_eq!(keys.len(), row.distinct, "{context}");
         // Each key's proof is the row's, and the caller-supplied key came from the key
         // set's one member, which has no `kid`.
         for kind in KINDS {
@@ -462,27 +468,113 @@ mod helpers {
 
         // The findings. The exit code is what the run's own errors give, which needs no
         // expected value; the errors and warnings are what the rules give.
-        let findings = |severity: &str| {
-            let mut found: Vec<(String, String, String)> = out["findings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|f| f["severity"] == severity)
-                .map(|f| {
-                    let text = |field: &str| f[field].as_str().unwrap().to_owned();
-                    (text("code"), text("attribution"), text("phase"))
-                })
-                .collect();
-            found.sort();
-            found
-        };
-        let errors = findings("error");
+        let errors = findings(&out, "error");
         assert_eq!(output.code, exit_code(&errors), "{context}");
         assert_eq!(errors, row.errors(opt_ins), "{context}");
-        let warnings: Vec<String> = findings("warning")
+        assert_eq!(warning_codes(&out), row.warnings(opt_ins), "{context}");
+    }
+
+    /// Checks one run with the declared algorithm not allowed (DEVELOPMENT-PLAN.md,
+    /// milestone 2, decided 2026-11-28): the keys are the row's and the deciding proof key
+    /// is rule 2's, neither of which depends on a proof, and no key's proof is made. The
+    /// findings are what the rules give when no proof is correct, less the incorrect
+    /// deciding proof's, which is not made, and with the suite's refusal of the
+    /// algorithm, once. The exit code is what the run's own errors give.
+    pub fn check_not_allowed(row: &Row, opt_ins: OptIns, output: &Output, context: &str) {
+        let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let proof = &out["proofs"][0];
+        let provenance = &proof["key_provenance"];
+        let keys = provenance["keys"].as_array().unwrap();
+        let entries = entries(row, keys, context);
+        for key in keys {
+            assert_eq!(key["proof"], "not_attempted", "{context}");
+        }
+        assert_eq!(proof["outcome"], "not_attempted", "{context}");
+        let deciding = row.deciding(opt_ins);
+        assert_eq!(
+            provenance.get("deciding"),
+            deciding
+                .and_then(|kind| entries[kind.index()])
+                .map(Value::from)
+                .as_ref(),
+            "{context}"
+        );
+
+        let unproved = row.unproved();
+        let mut expected: Vec<_> = unproved
+            .errors(opt_ins)
+            .into_iter()
+            .filter(|(code, _, _)| code != "verify.signature_invalid")
+            .collect();
+        expected.push((
+            "verify.algorithm_not_allowed".to_owned(),
+            "policy".to_owned(),
+            "verify".to_owned(),
+        ));
+        expected.sort();
+        let errors = findings(&out, "error");
+        assert_eq!(output.code, exit_code(&errors), "{context}");
+        assert_eq!(errors, expected, "{context}");
+        assert_eq!(warning_codes(&out), unproved.warnings(opt_ins), "{context}");
+    }
+
+    /// Where each kind of key the row has is in `keys`: each in one entry, the kinds that
+    /// are one key sharing an entry, and no other entry.
+    fn entries(row: &Row, keys: &[Value], context: &str) -> [Option<usize>; 3] {
+        let entries = KINDS.map(|kind| {
+            let with: Vec<usize> = (0..keys.len())
+                .filter(|&i| {
+                    keys[i]["kinds"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(kind.name()))
+                })
+                .collect();
+            assert!(with.len() <= 1, "{kind:?} in several keys: {context}");
+            with.first().copied()
+        });
+        let entry = |kind: Kind| entries[kind.index()];
+        for kind in KINDS {
+            assert_eq!(
+                entry(kind).is_some(),
+                row.key(kind).is_some(),
+                "{kind:?}: {context}"
+            );
+        }
+        for (a, b) in PAIRS {
+            if entry(a).is_some() && entry(b).is_some() {
+                assert_eq!(
+                    entry(a) == entry(b),
+                    row.key(a) == row.key(b),
+                    "{a:?}, {b:?}: {context}"
+                );
+            }
+        }
+        assert_eq!(keys.len(), row.distinct, "{context}");
+        entries
+    }
+
+    /// The run's findings of a severity, as (code, attribution, phase), sorted.
+    fn findings(out: &Value, severity: &str) -> Vec<(String, String, String)> {
+        let mut found: Vec<(String, String, String)> = out["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == severity)
+            .map(|f| {
+                let text = |field: &str| f[field].as_str().unwrap().to_owned();
+                (text("code"), text("attribution"), text("phase"))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The run's warnings' codes, sorted.
+    fn warning_codes(out: &Value) -> Vec<String> {
+        findings(out, "warning")
             .into_iter()
             .map(|(code, _, _)| code)
-            .collect();
-        assert_eq!(warnings, row.warnings(opt_ins), "{context}");
+            .collect()
     }
 }

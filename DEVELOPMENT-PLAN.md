@@ -816,6 +816,77 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   both platforms, Known to work, the helper scripts and the `.lldbinit` check on Linux,
   and the records. Round (c), the check of lldb's output, was dropped (above).
 
+**Decided 2026-11-28**, before slice 5 (the allowlist):
+
+- *The names.* `--algorithms` takes the names IANA's "JSON Web Signature and Encryption
+  Algorithms" registry lists at `alg` that are signature or MAC algorithms, 20 of them,
+  read on 2026-11-28 from the page last updated 2026-11-16: the twelve of RFC 7518
+  §3.2–3.5, `none`, `EdDSA`, `ES256K`, `Ed25519`, `Ed448`, and `ML-DSA-44`, `ML-DSA-65`
+  and `ML-DSA-87` (RFC 9964, which uses them for JWS with its key type `AKP`). No column
+  of the registry separates JWS from JWE, both being `alg`, so the JWE key-management
+  names, the `enc` names, and WebCrypto's `JWK` names (`RS1` and `HS1`, prohibited) are
+  left out by their descriptions. The list is a constant in `algorithms.rs`, with its
+  source and the date read, compiled whether or not the build has the `jws` feature,
+  since every build's `Context` can hold an allowlist. Names are case-sensitive (RFC
+  7515 §4.1.1); one that matches a registered name but for case is suggested. A name not in the list is a caller error
+  whose message gives the date vcrd read the registry, so that a name registered since
+  explains itself. A registered name vcrd does not support is accepted: a policy may be
+  shared with other verifiers. ML-DSA, registered, was not in [C3]'s decision of
+  2026-11-13: ARCHITECTURE §10 [C5], a named follow-on.
+- *The type.* `AlgorithmAllowlist::new(names)` in vcrd-core refuses a name not in the
+  list (with its suggestion), `none`, and no names or an empty name; repeated names
+  collapse, and the caller's order is kept for the finding. `ContextBuilder::algorithms`
+  and `Context::algorithms()`; without it, every supported algorithm is allowed and
+  nothing is rejected by policy. `--algorithms` is global, as the key options are, and
+  inspect ignores it; clap's `value_delimiter` takes it comma-separated or repeated. Its
+  caller error is `algorithms_invalid` (exit 1), with the core error's message.
+- *The check,* in `Jws::verify`, after `none`: support and the allowlist independently.
+  An algorithm not allowed is `verify.algorithm_not_allowed {declared, allowed}`, an
+  error attributed to caller policy; beside `verify.algorithm_unsupported`, both are
+  reported, unsupported first (exit 6). Either makes the proof `not_attempted`, and since
+  the suite runs once per key, no key's proof is made. `none` gets no policy finding.
+  "Not allowed" rather than "rejected": rejection is already exit 5's meaning, and
+  `key_set_rejected`'s.
+- *The alias.* For an Ed25519 key, `Ed25519` or `EdDSA` in the list allows either name.
+  With no key, the declared name is taken as Ed25519's, the only curve vcrd verifies
+  EdDSA with. No finding of its own: `verify.algorithm_deprecated` already names `EdDSA`,
+  and no other verifier reads the allowlist, which is why `verify.caller_key_alg_alias`
+  exists for a key set member's `alg`.
+- *Key set members.* The allowlist and a member's own `alg` are independent. When the
+  algorithm itself blocks every proof, the refused key that stands in stays, and
+  `verify.caller_key_not_found` is not reported: its claim, that no member's key gives a
+  correct proof, was not tested. The algorithm's finding says why no key has a proof.
+  This changes an unsupported algorithm's output too, shown failing first. Round (b)
+  applied it to every refusal of the algorithm itself, since none tests a member's key:
+  missing, not a name, `none`, unsupported, and not allowed. With `none` and a key set
+  that chooses no member, the exit code is then 4, the input's, where it was 5.
+- *Tests,* with expectations from rules. The rule in core: every registered name and one
+  unregistered, against no list, each single name, the supported set, and every
+  registered name but `none`. `AlgorithmAllowlist::new`: each registered name but `none`
+  accepted; `none`, an empty name, an unregistered name, a JWE name and a name in the
+  wrong case refused. Through the binary, without expected values: the supported set as
+  the list gives the output of no list, byte for byte, for every committed input; the
+  names' order, repeating them, and commas against repeated flags change nothing; a name
+  added to a list that already allows the algorithm changes nothing. The key and proof
+  table's 37 rows with each setting of the opt-ins, with `--algorithms ES256`: every key
+  `not_attempted`, one `verify.algorithm_not_allowed` per proof, no finding that depends
+  on a proof's result, and exit 6 when an error is attributed to vcrd, 5 otherwise.
+- *The exit criteria's fixtures* are committed credentials with the flag:
+  `fixtures/alg-ed25519.jwt` with `--algorithms ES256`, policy-rejected (exit 5);
+  `fixtures/alg-ed448.jwt` with `--algorithms Ed25519`, unsupported and policy-rejected
+  at once (exit 6, two findings); and the alias both ways (exit 0). The ES256K credential
+  waits for slice 6's ECDSA generator, beside the `secp256k1-pub` `did:key`; Ed448, which
+  stays unsupported, serves until then.
+- *No launch configuration* for the flag: the check is a few lines of `Jws::verify`,
+  reachable from any configuration.
+- *Elsewhere.* Milestone 5 decides whether the allowlist names Data Integrity
+  cryptosuites; milestone 3 gives the flag its configuration-file default.
+- *Rounds:* (a) the names, checked against the registry's page, `AlgorithmAllowlist`,
+  the `Context` field, the flag and its caller errors; (b) the check, the finding, the
+  alias and the `verify.caller_key_not_found` change, the rule tests and the table
+  through the binary; (c) the fixtures' tests, the checks without expected values, and
+  the records.
+
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
 results for every row of ARCHITECTURE §8's key and proof table.
@@ -863,6 +934,8 @@ with the precedence flag > env > config > default resolved per path for designat
 (REQUIREMENTS §8). Per-path show/hash/mask designations with the `reveals` list; an initial
 hash construction chosen and labeled provisional (REQUIREMENTS §16 item 18 stays open).
 `vcrd formats` and `vcrd suites`. Man pages and completions from `clap`. [Q2] decided.
+`--algorithms` gains its configuration-file default, as REQUIREMENTS §10 asks (noted
+2026-11-28, milestone 2's slice 5).
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
 `text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
@@ -989,7 +1062,10 @@ Data Integrity presentations as the per-format follow-on PR: §4.4 steps 6 and 7
 directly onto REQUIREMENTS §10's expected domain and challenge **[verified]**. [F2]
 VCDM 1.1's JWT encoding, beside the JSON-LD format, since both bring a second set of
 data-model checks: when they arrive, decide whether the VCDM checks become a registry
-extension point of their own (ARCHITECTURE §5).
+extension point of their own (ARCHITECTURE §5). Before the suites are built, decide
+whether the caller's algorithm allowlist, whose names are IANA's JWS algorithms
+(milestone 2, slice 5), also names Data Integrity cryptosuites, or the algorithms they
+use (noted 2026-11-28).
 
 **Delivers.** `vcrd verify credential.jsonld` for both cryptosuites, offline, against
 `did:key` and caller-supplied keys; an unpinned or inline `@context` reported at error
@@ -1060,7 +1136,9 @@ while features are being added. The tasks known so far:
 - *The standards vcrd implements*, checked for updates, especially the cryptographic
   suites; and the registries and data it depends on: IANA's JOSE algorithm registry (the
   allowlist), the multicodec table (`did:key` codecs) and, from milestone 5, the pinned
-  JSON-LD contexts.
+  JSON-LD contexts. Even if IANA's JOSE algorithm registry (the allowlist) hasn't changed,
+  the date in JWS_ALGORITHMS_READ in vcrd-core::algorithms needs to be updated to reflect
+  the latest time that the standard was checked.
 - *Checking the debugger*: that the lldb the guide uses still shows vcrd's values as vcrd
   reports them, on macOS and on Linux. Milestone 2's slice 4 found that, with Rust 1.99.1's
   formatters, only CodeLLDB's lldb did, and that comparing the two platforms is not

@@ -693,6 +693,22 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Remedy.** Use a verifier that implements `declared`. vcrd's algorithms grow in
   milestone 2 ([DEVELOPMENT-PLAN.md]).
 
+### <a id="verify.algorithm_not_allowed"></a>`verify.algorithm_not_allowed`
+
+- **Meaning.** The caller's allowlist, `--algorithms`, does not allow the declared
+  algorithm, so vcrd makes no proof with it, with any key. `EdDSA` and `Ed25519` are one
+  algorithm for an Ed25519 key: either name in the list allows either. Reported beside
+  `verify.algorithm_unsupported` when vcrd does not implement the algorithm either. Never
+  reported for `none`, which `verify.algorithm_none` rejects whatever the list.
+- **Attribution and severity.** `policy`, `error`.
+- **Detail.** `declared`: the algorithm the header names. `allowed`: the caller's list,
+  each name once, in the caller's order.
+- **Standard.** [RFC 8725] §3.1: a library must let the caller specify the algorithms it
+  accepts, and must use no other. [REQUIREMENTS] §10: the caller, not the credential,
+  decides which algorithms verification accepts.
+- **Remedy.** To accept `declared`, add it to `--algorithms`. Otherwise the credential is
+  refused as the caller's policy intends.
+
 ### <a id="verify.algorithm_deprecated"></a>`verify.algorithm_deprecated`
 
 - **Meaning.** The header names its algorithm by a deprecated name: `EdDSA`, which
@@ -1082,7 +1098,10 @@ repository; neither has a dated copy, so each is linked where it is published no
   `alg`, `use` and `key_ops` allow the algorithm, and, with `--key-set-checks strict`,
   its `kid` is the header's or absent and its `alg` does not name the algorithm by its
   other name. A member whose key's proof is correct and which is not eligible is named by
-  its own finding.
+  its own finding. Not reported when the declared algorithm itself is refused, by
+  `verify.algorithm_missing`, `verify.algorithm_invalid`, `verify.algorithm_none`,
+  `verify.algorithm_unsupported` or `verify.algorithm_not_allowed`: then no member's proof
+  was made, and that finding says why; the refused key still stands in.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `kid`: the header's `kid`, resolved; `null` when the header has none.
 - **Standard.** [RFC 8725] §3.8: a key set bound to no issuer identifier binds its keys

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 
+use crate::algorithms::AlgorithmAllowlist;
 use crate::key_set::KeySet;
 use crate::redact::Designations;
 
@@ -89,6 +90,7 @@ pub struct Context {
     designations: Designations,
     key_policy: KeyPolicy,
     key_set: Option<KeySet>,
+    algorithms: Option<AlgorithmAllowlist>,
 }
 
 impl Context {
@@ -102,6 +104,7 @@ impl Context {
                 designations: Designations::default(),
                 key_policy: KeyPolicy::default(),
                 key_set: None,
+                algorithms: None,
             },
         }
     }
@@ -133,6 +136,12 @@ impl Context {
     pub fn key_set(&self) -> Option<&KeySet> {
         self.key_set.as_ref()
     }
+
+    /// The algorithms the caller allows verification to accept; without an allowlist,
+    /// every algorithm vcrd supports, and nothing is rejected by policy (REQUIREMENTS §10).
+    pub fn algorithms(&self) -> Option<&AlgorithmAllowlist> {
+        self.algorithms.as_ref()
+    }
 }
 
 impl std::fmt::Debug for Context {
@@ -144,6 +153,7 @@ impl std::fmt::Debug for Context {
             .field("designations", &self.designations)
             .field("key_policy", &self.key_policy)
             .field("key_set", &self.key_set)
+            .field("algorithms", &self.algorithms)
             .finish()
     }
 }
@@ -175,6 +185,11 @@ impl ContextBuilder {
 
     pub fn key_set(mut self, key_set: KeySet) -> Self {
         self.context.key_set = Some(key_set);
+        self
+    }
+
+    pub fn algorithms(mut self, algorithms: AlgorithmAllowlist) -> Self {
+        self.context.algorithms = Some(algorithms);
         self
     }
 

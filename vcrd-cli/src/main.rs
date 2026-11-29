@@ -25,8 +25,8 @@ use std::time::Duration;
 use clap::Parser;
 use clap::error::ErrorKind;
 use vcrd_core::{
-    Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks, KeySetError, Limits,
-    Registry, SystemClock,
+    AlgorithmAllowlist, Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks,
+    KeySetError, Limits, Registry, SystemClock,
 };
 
 use args::{Cli, Operation, OutputFormat};
@@ -66,6 +66,26 @@ fn main() -> ExitCode {
         allow_embedded_key_alone: cli.options.allow_embedded_key,
         allow_caller_key_override: cli.options.allow_key_override,
     };
+    // Read by verify alone, as the key options are (DEVELOPMENT-PLAN.md, milestone 2,
+    // decided 2026-11-28).
+    let algorithms = match cli
+        .options
+        .algorithms
+        .as_deref()
+        .filter(|_| operation == Operation::Verify)
+    {
+        None => None,
+        Some(names) => match AlgorithmAllowlist::new(names) {
+            Ok(algorithms) => Some(algorithms),
+            Err(error) => {
+                let message = format!("--algorithms: {error}");
+                eprintln_unless_quiet(verbosity, &message);
+                let envelope =
+                    view::caller_error("algorithms_invalid", message).with_warnings(warnings);
+                return emit(&envelope, format, verbosity);
+            }
+        },
+    };
     // No flag changes a limit until milestone 3's configuration file
     // (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-18).
     let limits = Limits::default();
@@ -98,6 +118,9 @@ fn main() -> ExitCode {
     .key_policy(key_policy);
     if let Some(key_set) = key_set {
         builder = builder.key_set(key_set);
+    }
+    if let Some(algorithms) = algorithms {
+        builder = builder.algorithms(algorithms);
     }
     let ctx = builder.build();
 
