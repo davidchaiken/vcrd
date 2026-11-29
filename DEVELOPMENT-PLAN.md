@@ -934,6 +934,8 @@ with the precedence flag > env > config > default resolved per path for designat
 (REQUIREMENTS §8). Per-path show/hash/mask designations with the `reveals` list; an initial
 hash construction chosen and labeled provisional (REQUIREMENTS §16 item 18 stays open).
 `vcrd formats` and `vcrd suites`. Man pages and completions from `clap`. [Q2] decided.
+`--algorithms` gains its configuration-file default, as REQUIREMENTS §10 asks (noted
+2026-11-28, milestone 2's slice 5).
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
 `text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
@@ -1060,7 +1062,10 @@ Data Integrity presentations as the per-format follow-on PR: §4.4 steps 6 and 7
 directly onto REQUIREMENTS §10's expected domain and challenge **[verified]**. [F2]
 VCDM 1.1's JWT encoding, beside the JSON-LD format, since both bring a second set of
 data-model checks: when they arrive, decide whether the VCDM checks become a registry
-extension point of their own (ARCHITECTURE §5).
+extension point of their own (ARCHITECTURE §5). Before the suites are built, decide
+whether the caller's algorithm allowlist, whose names are IANA's JWS algorithms
+(milestone 2, slice 5), also names Data Integrity cryptosuites, or the algorithms they
+use (noted 2026-11-28).
 
 **Delivers.** `vcrd verify credential.jsonld` for both cryptosuites, offline, against
 `did:key` and caller-supplied keys; an unpinned or inline `@context` reported at error

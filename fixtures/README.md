@@ -80,3 +80,18 @@ updates.**
 | `crit-unsupported.jwt` | A well-formed `crit` naming `urn:example:unimplemented`, an extension vcrd does not implement (RFC 7515 §4.1.11). The signature is still checked, and verifies; the extension alone fails verify. | `verify.crit_unsupported` | vcrd | 6 |
 | `header-member-types.jwt` | Every Header Parameter RFC 7515 §4.1 gives a type, other than `jwk` and `crit`, is the number 1: `alg`, `jku`, `kid`, `x5u`, `x5c`, `x5t`, `x5t#S256`, `typ` and `cty`. Each is reported as the wrong type, not as absent. With no algorithm named, verify also reports `verify.algorithm_invalid` and does not check the signature. | `inspect.header_member_type` | input | 3 |
 | `aud.jwt` | An `aud` (Audience) claim, which RFC 7519 §4.1.3 tells a processor not named in it to reject. vcrd is not told whom it verifies for until milestone 4, so `not_evaluated` lists `audience`, with the reason `no_parameters_supplied`. Correctly signed. | none | — | 0 |
+
+## With `--algorithms`
+
+The cases of the caller's algorithm allowlist that milestone 2's exit criteria name use
+the inputs above with the flag, rather than files of their own
+(DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
+[`vcrd-cli/tests/algorithms.rs`](../vcrd-cli/tests/algorithms.rs) asserts the findings,
+attributions and exit code of each.
+
+| Input and flag | Condition | Findings | Attribution | Exit |
+|---|---|---|---|---|
+| `alg-ed25519.jwt`, `--algorithms ES256` | Correctly signed with an algorithm vcrd supports and the list does not name: refused by the caller's policy, and no proof is made. | `verify.algorithm_not_allowed` | policy | 5 |
+| `alg-ed448.jwt`, `--algorithms Ed25519` | An algorithm vcrd does not support and the list does not name: both are reported, unsupported first. | `verify.algorithm_unsupported`, `verify.algorithm_not_allowed` | vcrd, policy | 6 |
+| `../examples/ed25519.jwt`, `--algorithms Ed25519` | The curated example declares `EdDSA`, which for its Ed25519 key is `Ed25519`, so the list allows it. | none | — | 0 |
+| `alg-ed25519.jwt`, `--algorithms EdDSA` | The other way: `EdDSA` in the list allows `Ed25519`. | none | — | 0 |
