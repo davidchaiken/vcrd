@@ -887,6 +887,85 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   through the binary; (c) the fixtures' tests, the checks without expected values, and
   the records.
 
+**Decided 2026-11-29**, before slice 6 (ECDSA, with [C1] and [C2]):
+
+- *The crates ([C2]), revising 2026-11-13.* `p256`, `p384` and `p521` 0.14.0, `ecdsa`
+  0.17.0 and `elliptic-curve` 0.14.3, read on crates.io on 2026-11-29: stable releases,
+  on `sha2` 0.11 and `digest` 0.11 as `ed25519-dalek` 3 is, with `rust-version` 1.85 to
+  1.87. The one advisory OSV lists in their tree, RUSTSEC-2026-0387 against
+  `crypto-bigint` below 0.7.6, is fixed in what `elliptic-curve` 0.14.3 requires
+  (`^0.7.8`). They are vcrd-core dependencies, not optional, since key resolution decodes a
+  `did:key` in a build without the `jws` suite; `default-features = false` with
+  `ecdsa`, leaving out `std` (which brings `getrandom`), `pem` and `precomputed-tables`.
+  `ecdsa` 0.17 gives `VerifyingKey` only with its `algorithm` feature, which also brings
+  signing (`rfc6979`, and with it `hmac` 0.13), so 2026-11-13's "verification features
+  only" cannot be met: vcrd-core links signing code it never calls, and `hmac` arrives
+  here rather than in slice 8. The fixture generator signs with the same crates, so the
+  dev-dependencies add none; vcrd-cli gains nothing, and `k256` is not added.
+- *[C1],* read on docs.rs on 2026-11-29. `p256`, `p384` and `p521` each say their curve
+  arithmetic "has never been independently audited", and `ecdsa` says the same of its
+  own implementation; `elliptic-curve` says nothing. `p521` 0.14's keys are `ecdsa`'s
+  generic types, which have `Debug`, and its digest is SHA-512. Its own test of RFC 6979
+  A.2.7 runs, not ignored, under a note that it fails, which looks stale; round (b)'s
+  known answers sign A.2.7's message with the generator to see. Verification handles
+  only public data, so its timing leaks no secret; HMAC, in slice 8, is where constant
+  time matters. ARCHITECTURE §10 records it in round (c).
+- *Algorithms and key types.* ES256, ES384 and ES512. A key whose type the declared
+  algorithm does not take (`ProofSuite::takes_key`) is `verify.key_type_mismatch
+  {algorithm, key_type, expected}`, an error attributed to the input, with the proof not
+  attempted; the suite checks it after refusing the algorithm itself and before the
+  signature's length. The `EdDSA` and `Ed25519` alias, and the replacement
+  `verify.algorithm_deprecated` names, apply to an Ed25519 key only.
+- *Signatures.* `R || S` at 64, 96 and 132 octets (RFC 7518 §3.4); any other length, a
+  DER encoding included, is `verify.signature_length`. An r or s outside [1, n − 1]
+  (FIPS 186-5 §6.4.2) is `verify.signature_scalar_out_of_range`, its description no longer
+  Ed25519's alone. A signature whose s is above n/2 is accepted, with no finding: anyone
+  can turn (r, s) into (r, n − s), so the form says nothing the other form does not.
+  ARCHITECTURE §8 says that an ECDSA JWS's bytes therefore do not identify a credential.
+- *Keys.* `PublicKey` gains P-256, P-384 and P-521 keys. A JWK's `x` and `y` are strict
+  base64url of exactly the curve's coordinate length (RFC 7518 §6.2.1.2–6.2.1.3), and the
+  point is on the curve; otherwise the key is invalid. An EC `crv` vcrd does not verify,
+  such as `secp256k1`, is `type_unsupported`, as Ed448 is. `did:key` decodes `p256-pub`,
+  `p384-pub` and `p521-pub` as compressed SEC1 only (33, 49 and 67 octets), checked
+  against did:key v0.9 in round (a), with each codec's source in a column of §8's table
+  and P-521 an extension taken from the multicodec registry. `secp256k1-pub` stays named
+  only.
+- *Weak keys.* One check, `PublicKey::weakness`, wherever a key enters resolution: an
+  issuer `did:key`, a `did:key` `kid`, a header `jwk` and a key set member. For Ed25519,
+  `is_weak`. A weak key is refused (`weak_key`), with no proof and `verify.weak_key`, an
+  error when it decides and a warning otherwise; a weak `did:key` `kid`, refused until now
+  with no finding, gets one. For the EC curves there is no criterion to code: their one
+  weak point is the identity (their cofactor is 1), and no encoding vcrd decodes can hold
+  it. A `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length; a JWK has no
+  coordinates for it, and (0, 0) is not on these curves. Tests show those encodings
+  refused. A weak key set member is a problem found when the set is read: lenient,
+  `verify.key_set_weak_key {index, kid, criterion}`, a warning attributed to caller
+  policy, and the member is not used; strict, the set is rejected.
+- *Fixtures,* from vcrd-core's generator, signed deterministically, each in
+  `fixtures/README.md` and the input picker: `alg-es256.jwt`, `alg-es384.jwt` and
+  `alg-es512.jwt`, a `did:key` issuer on the matching curve, correctly signed (exit 0;
+  ES512 is REQUIREMENTS §10's EUDI evidence point); `key-curve-mismatch.jwt`, `alg` ES384
+  with a P-256 issuer key and a correct ES256 signature by it, which a verifier that takes
+  the algorithm from the key accepts (exit 4); `different-keys-correct.jwt`, a P-256
+  `did:key` issuer and a header `jwk` holding the key ECDSA public-key recovery gives for
+  the other R, both proofs correct whatever the opt-ins (exit 4); `alg-es256k.jwt`, the
+  example with `alg` ES256K and 64 zero bytes, as `alg-ed448.jwt` is made, which takes
+  `alg-ed448.jwt`'s place in slice 5's allowlist case (exit 6); and
+  `did-key-secp256k1.jwt`, a `secp256k1-pub` issuer (SEC 2's compressed generator point)
+  declaring ES256K, as such a credential would: both named, neither usable (exit 6).
+- *Tests,* with expectations from rules: the binding stated once in `jws.rs`, for every
+  algorithm the suite names against every key type vcrd decodes, with a key and without;
+  known answers from RFC 6979 A.2.5–A.2.7, each curve with its JWS hash, and RFC 7515
+  A.3–A.4; any one byte of the signing input or the signature changed gives
+  `verify.signature_invalid`, or `verify.signature_scalar_out_of_range` where the change
+  takes r or s out of range; the high-s form of a signature correct; a key's `did:key`
+  and its JWK giving one thumbprint, on each curve; the refused encodings; and the weak
+  keys of each source, red first.
+- *Rounds:* (a) the crates, the reading for [C1] and [C2], the keys and their decoding,
+  the binding of algorithm to key type, and the weak keys; (b) the algorithms, the
+  signatures' checks, the known answers, ECDSA in the generator, and the fixtures; (c)
+  the records.
+
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
 results for every row of ARCHITECTURE §8's key and proof table.

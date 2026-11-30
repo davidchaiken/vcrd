@@ -12,7 +12,7 @@ use vcrd_core::{
     Attribution, Base64urlProblem, BlockReason, Check, ClaimLocation, Context, CritProblem,
     DateField, DeclaredAlgorithm, DidKeyProblem, Document, DocumentKind, Finding, FindingDetail,
     IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment, KeyRef, KeySecret,
-    KeySetMemberProblem, KeySourceKind, LanguageValueProblem, LeafClass, MemberExclusion,
+    KeySetMemberProblem, KeySourceKind, KeyType, LanguageValueProblem, LeafClass, MemberExclusion,
     MemberRef, Missing, NotDeciding, NotEvaluatedReason, Phase, PhaseOutcome, ProofOutcome,
     PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation, Revealed, Severity,
     Treatment, Validity, ValueKind, WeakKeyCriterion, render,
@@ -822,6 +822,16 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "declared": declared,
             "replacement": replacement,
         }),
+        FindingDetail::KeyTypeMismatch {
+            algorithm,
+            key_type,
+            expected,
+        } => json!({
+            "type": "key_type_mismatch",
+            "algorithm": algorithm,
+            "key_type": key_type_view(key_type),
+            "expected": expected.iter().map(key_type_view).collect::<Vec<_>>(),
+        }),
         FindingDetail::AlgorithmUnsupported {
             declared,
             supported,
@@ -939,9 +949,7 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
         FindingDetail::WeakKey { key, criterion } => json!({
             "type": "weak_key",
             "key": key_ref(key),
-            "criterion": match criterion {
-                WeakKeyCriterion::SmallOrder => "small_order",
-            },
+            "criterion": weak_key_criterion(*criterion),
         }),
         FindingDetail::EmbeddedKeyRefused { location } => {
             json!({"type": "embedded_key_refused", "location": location})
@@ -1001,6 +1009,16 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "kty": kty,
             "crv": crv,
             "members": members,
+        }),
+        FindingDetail::KeySetWeakKey {
+            index,
+            kid,
+            criterion,
+        } => json!({
+            "type": "key_set_weak_key",
+            "index": index,
+            "kid": kid,
+            "criterion": weak_key_criterion(*criterion),
         }),
         FindingDetail::KeySetKeyRepeated {
             thumbprint,
@@ -1125,6 +1143,18 @@ fn refusal_name(refusal: Refusal) -> &'static str {
         Refusal::KidNotHeaderKid => "kid_not_header_kid",
         Refusal::AlgAlias => "alg_alias",
     }
+}
+
+/// A weak-key criterion of ARCHITECTURE §8's table.
+fn weak_key_criterion(criterion: WeakKeyCriterion) -> &'static str {
+    match criterion {
+        WeakKeyCriterion::SmallOrder => "small_order",
+    }
+}
+
+/// A key type as a JWK names it: `kty`, and `crv` where it has one.
+fn key_type_view(key_type: &KeyType<'_>) -> Value {
+    json!({"kty": key_type.kty, "crv": key_type.crv})
 }
 
 /// A key as a finding names it, as `key_provenance` does: its kinds, where each came

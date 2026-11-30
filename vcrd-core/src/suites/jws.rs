@@ -1,8 +1,8 @@
 //! The JWS proof suite (RFC 7515): checks the declared algorithm, binds it to the key
 //! type, and calls the primitive (ARCHITECTURE §5, §8).
 //!
-//! Its algorithm table has one row in milestone 1, EdDSA over Ed25519, under two names:
-//! `Ed25519` (RFC 9864 §2.2) and `EdDSA` with an Ed25519 key (RFC 8037 §3.1).
+//! It verifies EdDSA over Ed25519, under two names: `Ed25519` (RFC 9864 §2.2) and `EdDSA`
+//! with an Ed25519 key (RFC 8037 §3.1).
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
@@ -149,8 +149,10 @@ impl ProofSuite for Jws {
             }
         };
         if algorithm == EDDSA {
-            // RFC 9864 replaces it with the name of the key's curve.
-            let replacement = key.map(|PublicKey::Ed25519(_)| ED25519);
+            // RFC 9864 replaces it with the name of the key's curve, for a key EdDSA takes.
+            let replacement = key
+                .is_some_and(|key| matches!(key, PublicKey::Ed25519(_)))
+                .then_some(ED25519);
             findings.push(Finding::new(
                 Phase::Verify,
                 Attribution::Input,
@@ -161,10 +163,35 @@ impl ProofSuite for Jws {
                 },
             ));
         }
-        let (outcome, signature_findings) = eddsa(algorithm, signing_input, signature, *key);
+        // The algorithm is bound to the key type (ARCHITECTURE §8): each pair the suite
+        // verifies has its arm, and any other key is one the algorithm does not take.
+        let (outcome, signature_findings) = match (algorithm, key) {
+            // Key resolution has already reported why there is no key.
+            (_, None) => (ProofOutcome::NotAttempted, Vec::new()),
+            (ED25519 | EDDSA, Some(PublicKey::Ed25519(key))) => {
+                eddsa(algorithm, signing_input, signature, key)
+            }
+            (algorithm, Some(key)) => not_attempted(
+                Attribution::Input,
+                FindingDetail::KeyTypeMismatch {
+                    algorithm,
+                    key_type: key.key_type(),
+                    expected: key_types(algorithm),
+                },
+            ),
+        };
         findings.extend(signature_findings);
         (outcome, findings)
     }
+}
+
+/// The key types `algorithm`'s definition names, from [`KEY_TYPES`].
+fn key_types(algorithm: &str) -> Vec<KeyType<'static>> {
+    KEY_TYPES
+        .iter()
+        .filter(|(a, _, _)| *a == algorithm)
+        .map(|&(_, kty, crv)| KeyType { kty, crv })
+        .collect()
 }
 
 /// Whether the caller's allowlist allows the declared algorithm. `EdDSA` and `Ed25519` are
@@ -173,7 +200,7 @@ impl ProofSuite for Jws {
 /// curve vcrd verifies EdDSA with (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
 fn allows(allowlist: &AlgorithmAllowlist, declared: &str, key: Option<&PublicKey>) -> bool {
     let eddsa = |name: &str| name == ED25519 || name == EDDSA;
-    let ed25519_key = key.is_none_or(|PublicKey::Ed25519(_)| true);
+    let ed25519_key = key.is_none_or(|key| matches!(key, PublicKey::Ed25519(_)));
     let names = allowlist.names();
     names.contains(&declared)
         || (ed25519_key && eddsa(declared) && names.iter().any(|&name| eddsa(name)))
@@ -199,13 +226,8 @@ fn eddsa(
     algorithm: &'static str,
     signing_input: &[u8],
     signature: &[u8],
-    key: Option<&PublicKey>,
+    key: &ed25519_dalek::VerifyingKey,
 ) -> (ProofOutcome, Vec<Finding>) {
-    let key = match key {
-        // Key resolution has already reported why there is no key.
-        None => return (ProofOutcome::NotAttempted, Vec::new()),
-        Some(PublicKey::Ed25519(key)) => key,
-    };
     let Ok(bytes) = <&[u8; 64]>::try_from(signature) else {
         return not_attempted(
             Attribution::Input,
@@ -568,6 +590,157 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, and a key on each EC
+    /// curve from a fixed scalar.
+    fn every_key_type() -> Vec<PublicKey> {
+        let ed25519: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
+        let mut p521 = [1; 66];
+        p521[0] = 0;
+        vec![
+            PublicKey::Ed25519(VerifyingKey::from_bytes(&ed25519).unwrap()),
+            PublicKey::P256(
+                *p256::ecdsa::SigningKey::from_slice(&[1; 32])
+                    .unwrap()
+                    .verifying_key(),
+            ),
+            PublicKey::P384(
+                *p384::ecdsa::SigningKey::from_slice(&[1; 48])
+                    .unwrap()
+                    .verifying_key(),
+            ),
+            PublicKey::P521(
+                *p521::ecdsa::SigningKey::from_slice(&p521)
+                    .unwrap()
+                    .verifying_key(),
+            ),
+        ]
+    }
+
+    /// RFC 8037 A.5's signing input and signature under `algorithm`, with `key`.
+    fn verify_with(
+        algorithm: &str,
+        key: &PublicKey,
+        ctx: &Context,
+    ) -> (ProofOutcome, Vec<Finding>) {
+        let signature = URL_SAFE_NO_PAD.decode(SIGNATURE).unwrap();
+        let algorithm = DeclaredAlgorithm::Name(algorithm.to_owned());
+        let input = ProofInput::Jws {
+            algorithm: Some(&algorithm),
+            signing_input: SIGNING_INPUT.as_bytes(),
+            signature: &signature,
+            critical: &[],
+            key: Some(key),
+        };
+        Jws.verify(&input, ctx)
+    }
+
+    /// Each algorithm is bound to the key types its definition names (ARCHITECTURE §8;
+    /// DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29), stated once, for every
+    /// registered name but `none` against a key of every type vcrd decodes. An algorithm
+    /// the suite does not implement is unsupported, whatever the key. One it implements
+    /// that does not take the key's type is `verify.key_type_mismatch`, attributed to the
+    /// input, naming the key's type and only types the algorithm takes, with no proof. One
+    /// that takes it makes the proof, and A.5's signature verifies under the Ed25519 key.
+    /// `EdDSA`'s replacement names Ed25519 for an Ed25519 key alone.
+    #[test]
+    fn binds_each_algorithm_to_the_key_types_it_takes() {
+        let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH)).build();
+        let declared_names = crate::JWS_ALGORITHMS
+            .iter()
+            .copied()
+            .filter(|&name| name != "none");
+        for declared in declared_names {
+            for key in &every_key_type() {
+                let case = format!("{declared} {:?}", key.key_type());
+                let (outcome, findings) = verify_with(declared, key, &ctx);
+                let errors: Vec<_> = findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Error)
+                    .map(|f| (f.code, f.attribution))
+                    .collect();
+                if !Jws.algorithms().contains(&declared) {
+                    assert_eq!(
+                        errors,
+                        [("verify.algorithm_unsupported", Attribution::Vcrd)],
+                        "{case}"
+                    );
+                    continue;
+                }
+                let ed25519 = matches!(key, PublicKey::Ed25519(_));
+                for finding in &findings {
+                    if let FindingDetail::AlgorithmDeprecated { replacement, .. } = finding.detail {
+                        assert_eq!(replacement, ed25519.then_some(ED25519), "{case}");
+                    }
+                }
+                if Jws.takes_key(declared, key.key_type()) {
+                    assert!(
+                        errors
+                            .iter()
+                            .all(|(code, _)| *code != "verify.key_type_mismatch"),
+                        "{case}: {findings:?}"
+                    );
+                    if ed25519 {
+                        assert!(
+                            matches!(outcome, ProofOutcome::Correct { .. }),
+                            "{case}: {findings:?}"
+                        );
+                    }
+                    continue;
+                }
+                assert_eq!(
+                    errors,
+                    [("verify.key_type_mismatch", Attribution::Input)],
+                    "{case}"
+                );
+                assert!(matches!(outcome, ProofOutcome::NotAttempted), "{case}");
+                for finding in &findings {
+                    if let FindingDetail::KeyTypeMismatch {
+                        algorithm,
+                        key_type,
+                        expected,
+                    } = &finding.detail
+                    {
+                        assert_eq!(
+                            (*algorithm, *key_type),
+                            (declared, key.key_type()),
+                            "{case}"
+                        );
+                        assert!(!expected.is_empty(), "{case}");
+                        assert!(!expected.contains(key_type), "{case}");
+                        assert!(
+                            expected.iter().all(|&t| Jws.takes_key(declared, t)),
+                            "{case}: {expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `EdDSA` and `Ed25519` are one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864
+    /// §2.2), and only for one: with another key, a list naming one does not allow the
+    /// other (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
+    #[test]
+    fn the_alias_is_an_ed25519_keys_alone() {
+        for key in &every_key_type() {
+            for (declared, listed) in [(EDDSA, ED25519), (ED25519, EDDSA)] {
+                let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH))
+                    .algorithms(AlgorithmAllowlist::new([listed]).unwrap())
+                    .build();
+                let (_, findings) = verify_with(declared, key, &ctx);
+                let not_allowed = findings
+                    .iter()
+                    .any(|f| f.code == "verify.algorithm_not_allowed");
+                assert_eq!(
+                    not_allowed,
+                    !matches!(key, PublicKey::Ed25519(_)),
+                    "{declared} listed {listed} {:?}",
+                    key.key_type()
+                );
             }
         }
     }

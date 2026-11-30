@@ -723,6 +723,23 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Remedy.** None needed. An issuer can declare `replacement` instead; a verifier
   written before [RFC 9864] may not know the new name.
 
+### <a id="verify.key_type_mismatch"></a>`verify.key_type_mismatch`
+
+- **Meaning.** The key is of a type the declared algorithm does not take: another `kty`,
+  or another curve, such as `ES384` with a P-256 key. No proof is made with it. This is
+  the defense against algorithm confusion, where a credential names one algorithm and a
+  verifier that follows the key checks it with another.
+- **Attribution and severity.** `input`, `error`. Reported for the deciding proof key;
+  another key's proof is `not_attempted` for the same reason.
+- **Detail.** `algorithm`: as the header names it. `key_type`: the key's `kty` and `crv`.
+  `expected`: each `kty` and `crv` the algorithm's definition names, whether or not vcrd
+  implements it.
+- **Standard.** [RFC 7518] §3.4 binds each ECDSA algorithm to one curve, and §6 the key
+  types; [RFC 8037] §3.1 and [RFC 9864] §2.2 the EdDSA ones. [RFC 8725] §3.1 has each key
+  used with exactly one algorithm. [ARCHITECTURE] §8.
+- **Remedy.** The credential's algorithm does not fit its key. Obtain the credential
+  again from its issuer.
+
 ### <a id="verify.signature_length"></a>`verify.signature_length`
 
 - **Meaning.** The signature has the wrong length for its algorithm, so it is not
@@ -868,13 +885,15 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `base58_invalid`: it is not valid base58btc;
   - `codec_invalid`: the multicodec header is not a valid unsigned varint;
   - `{"key_length": {"expected": n, "found": m}}`: the key has the wrong length for its
-    codec;
-  - `point_invalid`: the key is not a point on the curve;
+    codec; a P-256, P-384 or P-521 key is a compressed point, 33, 49 or 67 bytes, so an
+    uncompressed one is this;
+  - `point_invalid`: the key is not a point on the curve, or not in compressed form;
   - `point_not_canonical`: the key is a point, encoded other than as [RFC 8032] §5.1.3
     requires, so that the same point would have another `did:key` and thumbprint.
 - **Standard.** [did:key] v0.9: the Create algorithm's step 3, the Decode Public Key
-  algorithm, and the Signature Method Creation algorithm's steps 3 and 4; [RFC 8032]
-  §5.1.3 for `point_not_canonical`. The method's syntax has no version, though its
+  algorithm, and the Signature Method Creation algorithm's steps 3 and 4, whose table
+  gives P-256 and P-384 keys as compressed; the [multicodec table] for `p521-pub`, which
+  did:key's table does not list; [RFC 8032] §5.1.3 for `point_not_canonical`. The method's syntax has no version, though its
   Create algorithm reads one.
 - **Remedy.** The issuer identifier is malformed. Obtain the credential again from its
   issuer.
@@ -888,9 +907,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Detail.** `codec`: the multicodec code, in hexadecimal. `name`: its name in the
   [multicodec table], when vcrd knows it, otherwise `null`.
 - **Standard.** None: the key types vcrd implements ([ARCHITECTURE] §8).
-- **Remedy.** Use a verifier that implements `name`. `p256-pub` and `p521-pub` arrive in
-  milestone 2 ([DEVELOPMENT-PLAN.md]). `key_provenance` lists the key as the issuer key,
-  refused (`type_unsupported`), with no thumbprint, since vcrd does not decode it.
+- **Remedy.** Use a verifier that implements `name`. vcrd decodes `ed25519-pub`,
+  `p256-pub`, `p384-pub` and `p521-pub` ([ARCHITECTURE] §8). `key_provenance` lists the
+  key as the issuer key, refused (`type_unsupported`), with no thumbprint, since vcrd does
+  not decode it.
 
 ### <a id="verify.did_key_not_for_signing"></a>`verify.did_key_not_for_signing`
 
@@ -907,7 +927,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 ### <a id="verify.weak_key"></a>`verify.weak_key`
 
-- **Meaning.** The key cannot bind a signature to a message, so vcrd refuses it.
+- **Meaning.** The key cannot bind a signature to a message, so vcrd refuses it, and makes
+  no proof with it. The key is the issuer's `did:key`, a `did:key` that `kid` names, or the
+  header's `jwk`: one check, wherever the key came from. A weak key in the caller's key
+  set is `verify.key_set_weak_key`.
 - **Attribution and severity.** `input`, `error`; a `warning` when the key does not decide,
   as when the caller's own key overrides the issuer key (`--allow-key-override`).
 - **Detail.** `key`: the key, named as `key_provenance.keys` names it, by its `kinds`,
@@ -1054,6 +1077,20 @@ repository; neither has a dated copy, so each is linked where it is published no
   `kid`s; keys of different types may share one as equivalent alternatives. The decision
   of 2026-11-24 ([DEVELOPMENT-PLAN.md], milestone 2).
 - **Remedy.** Give each key its own `kid`.
+
+### <a id="verify.key_set_weak_key"></a>`verify.key_set_weak_key`
+
+- **Meaning.** With `--key-set-checks lenient`, a member of the key set passed with
+  `--key-set` holds a weak key, one that cannot bind a signature to a message, and the
+  member is not used; the rest of the set is. With `strict`, the default, the set is
+  rejected instead (`key_set_rejected`). Reported once per verify, before the proof's
+  findings. A weak key the credential names is `verify.weak_key`.
+- **Attribution and severity.** `policy`, `warning`: the key set is the caller's.
+- **Detail.** `index`: the member's position in `keys`, from 0. `kid`: its `kid`, when
+  that is a string. `criterion`: the weak-key test it fails; for Ed25519, `small_order`.
+- **Standard.** [REQUIREMENTS] §10, with the criteria in [ARCHITECTURE] §8. The decision
+  of 2026-11-29 ([DEVELOPMENT-PLAN.md], milestone 2).
+- **Remedy.** Remove the member: no proof under its key establishes anything.
 
 ### <a id="verify.key_set_key_repeated"></a>`verify.key_set_key_repeated`
 

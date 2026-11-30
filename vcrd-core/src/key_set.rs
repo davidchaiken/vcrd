@@ -7,9 +7,10 @@ use std::fmt;
 use crate::context::Limits;
 use crate::finding::{
     Attribution, Finding, FindingDetail, JwkProblem, KeySetMemberProblem, MemberRef, Severity,
+    WeakKeyCriterion,
 };
 use crate::json::{self, Json};
-use crate::keys::{Jwk, PRIVATE_MEMBERS};
+use crate::keys::{Jwk, PRIVATE_MEMBERS, PublicKey};
 use crate::redact::ClaimValue;
 use crate::registry::KeyType;
 use crate::report::Phase;
@@ -21,6 +22,8 @@ use crate::report::Phase;
 pub struct KeySet {
     pub(crate) members: Vec<KeySetMember>,
     pub(crate) ignored: Vec<IgnoredMember>,
+    /// The members holding weak keys, which are not used.
+    pub(crate) weak: Vec<WeakMember>,
     pub(crate) checks: KeySetChecks,
 }
 
@@ -59,6 +62,22 @@ pub enum KeySetProblem {
         crv: Option<String>,
         members: Vec<usize>,
     },
+    /// A member holding a weak key (ARCHITECTURE §8, "Weak keys").
+    WeakKey {
+        index: usize,
+        kid: Option<String>,
+        criterion: WeakKeyCriterion,
+    },
+}
+
+/// A member holding a weak key, set aside (DEVELOPMENT-PLAN.md, milestone 2, decided
+/// 2026-11-29).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WeakMember {
+    /// Its position in `keys`, from 0.
+    pub index: usize,
+    pub kid: Option<String>,
+    pub criterion: WeakKeyCriterion,
 }
 
 /// One member vcrd keeps: a JWK, with the parameters that constrain its use (RFC 7517
@@ -183,7 +202,14 @@ impl KeySet {
         };
         for (index, item) in items.iter().enumerate() {
             match member(index, item) {
-                Ok(member) => set.members.push(member),
+                Ok(member) => match member.weakness() {
+                    Some(criterion) => set.weak.push(WeakMember {
+                        index,
+                        kid: member.kid,
+                        criterion,
+                    }),
+                    None => set.members.push(member),
+                },
                 Err(ignored) => set.ignored.push(ignored),
             }
         }
@@ -197,9 +223,9 @@ impl KeySet {
     }
 
     /// The problems found in the set itself, by the position of each one's first member:
-    /// each member RFC 7517 §5 says to ignore, each with private parameters, and each
-    /// `kid` on two or more different keys of one key type (DEVELOPMENT-PLAN.md, milestone
-    /// 2, decided 2026-11-24).
+    /// each member RFC 7517 §5 says to ignore, each with private parameters, each `kid` on
+    /// two or more different keys of one key type (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-11-24), and each member holding a weak key (decided 2026-11-29).
     fn problems(&self) -> Vec<KeySetProblem> {
         let ignored = self.ignored.iter().map(|ignored| {
             (
@@ -225,8 +251,21 @@ impl KeySet {
                     },
                 )
             });
-        let mut problems: Vec<(usize, KeySetProblem)> =
-            ignored.chain(private).chain(self.kids_repeated()).collect();
+        let weak = self.weak.iter().map(|weak| {
+            (
+                weak.index,
+                KeySetProblem::WeakKey {
+                    index: weak.index,
+                    kid: weak.kid.clone(),
+                    criterion: weak.criterion,
+                },
+            )
+        });
+        let mut problems: Vec<(usize, KeySetProblem)> = ignored
+            .chain(private)
+            .chain(self.kids_repeated())
+            .chain(weak)
+            .collect();
         problems.sort_by_key(|(index, _)| *index);
         problems.into_iter().map(|(_, problem)| problem).collect()
     }
@@ -314,6 +353,18 @@ impl KeySet {
                         members: members.into(),
                     },
                 ),
+                KeySetProblem::WeakKey {
+                    index,
+                    kid,
+                    criterion,
+                } => (
+                    index,
+                    FindingDetail::KeySetWeakKey {
+                        index,
+                        kid,
+                        criterion,
+                    },
+                ),
             })
             .collect();
         details.extend(self.keys_repeated());
@@ -386,6 +437,15 @@ impl KeySetMember {
             (MemberKey::Public(a), MemberKey::Public(b)) => a.thumbprint == b.thumbprint,
             (MemberKey::Symmetric { k: a }, MemberKey::Symmetric { k: b }) => a == b,
             _ => false,
+        }
+    }
+
+    /// Which of its key's weak-key criteria the member's key meets, if any: the check
+    /// every key source shares (ARCHITECTURE §8, "Weak keys").
+    fn weakness(&self) -> Option<WeakKeyCriterion> {
+        match &self.key {
+            MemberKey::Public(jwk) => jwk.key.as_ref().and_then(PublicKey::weakness),
+            MemberKey::Symmetric { .. } => None,
         }
     }
 
@@ -510,6 +570,7 @@ impl fmt::Debug for KeySet {
         f.debug_struct("KeySet")
             .field("members", &self.members.len())
             .field("ignored", &self.ignored)
+            .field("weak", &self.weak)
             .finish()
     }
 }
@@ -598,6 +659,16 @@ impl fmt::Display for KeySetProblem {
                     "members {} share kid {kid} on different {key_type} keys (RFC 7517 §4.5)",
                     members.join(", ")
                 )
+            }
+            KeySetProblem::WeakKey {
+                index,
+                kid,
+                criterion,
+            } => {
+                let why = match criterion {
+                    WeakKeyCriterion::SmallOrder => "an Ed25519 key of small order",
+                };
+                write!(f, "{} holds a weak key ({why})", member(index, kid))
             }
         }
     }
@@ -822,6 +893,47 @@ mod tests {
                 problem: KeySetMemberProblem::ParameterMissing { parameter: "k" },
             }]
         );
+    }
+
+    /// A weak key in the caller's set is a problem found when the set is read, as private
+    /// parameters are (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29): lenient, a
+    /// warning attributed to caller policy, and the member is not used; strict, the set
+    /// is rejected.
+    #[test]
+    fn a_weak_member_is_a_problem_found_when_the_set_is_read() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        // The Ed25519 identity point (y = 1), which has small order.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let weak = URL_SAFE_NO_PAD.encode(identity);
+        let text = format!(
+            r#"{{"keys": [
+                {{"kty": "OKP", "crv": "Ed25519", "x": "{weak}", "kid": "weak"}},
+                {{"kty": "OKP", "crv": "Ed25519", "x": "{X}"}}
+            ]}}"#
+        );
+        let set = parse(&text).unwrap();
+        let used: Vec<usize> = set.members.iter().map(|m| m.index).collect();
+        assert_eq!(used, [1], "the weak member is not used");
+        let findings: Vec<_> = set
+            .findings()
+            .iter()
+            .map(|f| (f.code, f.attribution, f.severity))
+            .collect();
+        assert_eq!(
+            findings,
+            [(
+                "verify.key_set_weak_key",
+                Attribution::Policy,
+                Severity::Warning
+            )]
+        );
+        let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
+        let Err(KeySetError::Rejected { problems }) = strict else {
+            panic!("{strict:?}")
+        };
+        assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
     /// The caller's secrets stay out of debug output, as the credential's claims do

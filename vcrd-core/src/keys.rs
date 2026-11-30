@@ -21,6 +21,12 @@ use crate::report::{Phase, ProofOutcome};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublicKey {
     Ed25519(VerifyingKey),
+    /// A P-256 key, ES256's (RFC 7518 §3.4).
+    P256(p256::ecdsa::VerifyingKey),
+    /// A P-384 key, ES384's.
+    P384(p384::ecdsa::VerifyingKey),
+    /// A P-521 key, ES512's.
+    P521(p521::ecdsa::VerifyingKey),
 }
 
 impl PublicKey {
@@ -35,6 +41,9 @@ impl PublicKey {
                     ("x", URL_SAFE_NO_PAD.encode(key.as_bytes())),
                 ],
             },
+            PublicKey::P256(key) => ec_jwk("P-256", key.to_sec1_point(false).as_bytes()),
+            PublicKey::P384(key) => ec_jwk("P-384", key.to_sec1_point(false).as_bytes()),
+            PublicKey::P521(key) => ec_jwk("P-521", key.to_sec1_point(false).as_bytes()),
         }
     }
 
@@ -42,6 +51,88 @@ impl PublicKey {
     pub fn thumbprint(&self) -> String {
         self.jwk().thumbprint()
     }
+
+    /// Its type, as a JWK names it: `kty`, and `crv`.
+    pub fn key_type(&self) -> KeyType<'static> {
+        let (kty, crv) = match self {
+            PublicKey::Ed25519(_) => ("OKP", "Ed25519"),
+            PublicKey::P256(_) => ("EC", "P-256"),
+            PublicKey::P384(_) => ("EC", "P-384"),
+            PublicKey::P521(_) => ("EC", "P-521"),
+        };
+        KeyType {
+            kty,
+            crv: Some(crv),
+        }
+    }
+
+    /// Which of its type's weak-key criteria it meets, if any (ARCHITECTURE §8, "Weak
+    /// keys"): the one check, wherever the key came from (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-11-29).
+    pub(crate) fn weakness(&self) -> Option<WeakKeyCriterion> {
+        match self {
+            PublicKey::Ed25519(key) => key.is_weak().then_some(WeakKeyCriterion::SmallOrder),
+            // These curves' cofactor is 1, so their one weak point is the identity, which no
+            // encoding vcrd decodes can hold: a JWK has no coordinates for it, and a
+            // `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length.
+            PublicKey::P256(_) | PublicKey::P384(_) | PublicKey::P521(_) => None,
+        }
+    }
+}
+
+/// The EC curves vcrd verifies: `crv` (RFC 7518 §6.2.1.1), the multicodec code of a
+/// `did:key` holding a key on it, and the length of a coordinate in octets (RFC 7518
+/// §6.2.1.2). The codes for P-256 and P-384 are did:key v0.9's; P-521's is the multicodec
+/// registry's, beyond did:key's table (ARCHITECTURE §8).
+const EC_CURVES: &[(&str, u64, usize)] = &[
+    ("P-256", 0x1200, 32),
+    ("P-384", 0x1201, 48),
+    ("P-521", 0x1202, 66),
+];
+
+/// An EC key as a JWK: its required members (RFC 7518 §6.2.1), with the coordinates from
+/// its uncompressed SEC1 encoding, `0x04` then x and y at their full length (SEC 1 v2.0
+/// §2.3.3).
+fn ec_jwk(crv: &str, uncompressed: &[u8]) -> PublicJwk {
+    let coordinates = uncompressed.get(1..).unwrap_or_default();
+    let (x, y) = coordinates.split_at(coordinates.len() / 2);
+    PublicJwk {
+        members: vec![
+            ("crv", crv.to_owned()),
+            ("kty", "EC".to_owned()),
+            ("x", URL_SAFE_NO_PAD.encode(x)),
+            ("y", URL_SAFE_NO_PAD.encode(y)),
+        ],
+    }
+}
+
+/// A key on one of [`EC_CURVES`], from its SEC1 encoding (SEC 1 v2.0 §2.3.4), whose form
+/// and length the caller has checked. The crates refuse a point not on the curve, a
+/// coordinate not less than the field's modulus, and the identity.
+fn ec_key(crv: &str, sec1: &[u8]) -> Option<PublicKey> {
+    match crv {
+        "P-256" => p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
+            .ok()
+            .map(PublicKey::P256),
+        "P-384" => p384::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
+            .ok()
+            .map(PublicKey::P384),
+        "P-521" => p521::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
+            .ok()
+            .map(PublicKey::P521),
+        _ => None,
+    }
+}
+
+/// An EC key's `x` and `y`: each strict base64url of exactly the curve's coordinate
+/// length (RFC 7518 §6.2.1.2–6.2.1.3), and together a point on the curve.
+fn ec_jwk_key(crv: &str, length: usize, json: &Json) -> Option<PublicKey> {
+    let coordinate = |name| {
+        let bytes = URL_SAFE_NO_PAD.decode(json.get(name)?.as_str()?).ok()?;
+        (bytes.len() == length).then_some(bytes)
+    };
+    let uncompressed = [&[0x04][..], &coordinate("x")?, &coordinate("y")?].concat();
+    ec_key(crv, &uncompressed)
 }
 
 /// A public key as a JWK (RFC 7517): the members its RFC 7638 thumbprint covers, in
@@ -76,7 +167,8 @@ pub struct Jwk {
     /// The RFC 7638 thumbprint, base64url-encoded, by which it is compared with the
     /// key resolution establishes (ARCHITECTURE §8).
     pub thumbprint: String,
-    /// The key, when vcrd can use it: in milestone 1, an Ed25519 key (RFC 8037 §2).
+    /// The key, when vcrd can use it: an Ed25519 key (RFC 8037 §2), or an EC key on
+    /// P-256, P-384 or P-521 (RFC 7518 §6.2.1).
     pub key: Option<PublicKey>,
 }
 
@@ -128,6 +220,13 @@ impl Jwk {
                 let x = json.get("x").and_then(Json::as_str).unwrap_or_default();
                 Some(ed25519_jwk(x).ok_or(JwkProblem::KeyInvalid)?)
             }
+            ("EC", Some(crv)) => match EC_CURVES.iter().find(|(c, _, _)| *c == crv) {
+                Some(&(crv, _, length)) => {
+                    Some(ec_jwk_key(crv, length, json).ok_or(JwkProblem::KeyInvalid)?)
+                }
+                // A curve vcrd does not verify, such as secp256k1: refused by type.
+                None => None,
+            },
             _ => None,
         };
         Ok(Jwk {
@@ -961,10 +1060,9 @@ pub(crate) fn did_key_kid(kid: &str) -> Option<&str> {
 fn add_kid_key(identifier: &str, resolution: &mut Resolution) {
     let (key, jwk, refused) = match decode_did_key(identifier) {
         Err(_) => return,
-        Ok(DidKey::Usable(key, weak)) => {
+        Ok(DidKey::Usable(key)) => {
             let jwk = key.jwk();
-            let refused = weak.then_some(Refusal::WeakKey);
-            ((!weak).then_some(key), Some(jwk), refused)
+            (Some(key), Some(jwk), None)
         }
         Ok(DidKey::Unusable { .. }) => (None, None, Some(Refusal::TypeUnsupported)),
         Ok(DidKey::NotForSigning { .. }) => (None, None, Some(Refusal::NotForSigning)),
@@ -978,19 +1076,43 @@ fn add_kid_key(identifier: &str, resolution: &mut Resolution) {
     if same_as_jwk {
         return;
     }
-    resolution.keys.push(ProofKey {
-        report: KeyReport {
-            location: Some("header.kid"),
-            thumbprint,
-            jwk,
-            refused,
-            ..KeyReport::new(KeySource::CredentialEmbedded)
+    let report = KeyReport {
+        location: Some("header.kid"),
+        thumbprint,
+        jwk,
+        refused,
+        ..KeyReport::new(KeySource::CredentialEmbedded)
+    };
+    let admitted = admit(resolution, report, key);
+    resolution.keys.push(admitted);
+}
+
+/// A key from the issuer identifier or the credential, as it enters resolution: refused,
+/// with no proof and `verify.weak_key`, when it meets one of its type's weak-key criteria
+/// (ARCHITECTURE §8, "Weak keys"; DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29).
+/// The finding is an error, which the runner makes a warning when the key does not
+/// decide. A key set member's is checked when the set is read.
+fn admit(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>) -> ProofKey {
+    let Some(criterion) = key.as_ref().and_then(PublicKey::weakness) else {
+        return ProofKey::new(report, key);
+    };
+    let mut admitted = ProofKey::new(
+        KeyReport {
+            refused: Some(Refusal::WeakKey),
+            ..report
         },
-        key,
-        caller: None,
-        refusals: Vec::new(),
-        proved: None,
-    });
+        None,
+    );
+    admitted.refusals.push(resolution.findings.len());
+    resolution.findings.push(Finding::error(
+        Phase::Verify,
+        Attribution::Input,
+        FindingDetail::WeakKey {
+            key: admitted.report.reference(),
+            criterion,
+        },
+    ));
+    admitted
 }
 
 /// Records the embedded key (ARCHITECTURE §8): one key with the issuer key when their
@@ -1030,13 +1152,8 @@ fn compare_embedded(embedded: &EmbeddedKey, resolution: &mut Resolution) {
                     },
                 ));
             }
-            resolution.keys.push(ProofKey {
-                report,
-                key: embedded.jwk.key.clone(),
-                caller: None,
-                refusals: Vec::new(),
-                proved: None,
-            });
+            let admitted = admit(resolution, report, embedded.jwk.key.clone());
+            resolution.keys.push(admitted);
         }
     }
 }
@@ -1078,50 +1195,18 @@ fn from_issuer(issuer: &str) -> Resolution {
                 FindingDetail::DidKeyNotForSigning { codec, name },
             ),
         ),
-        Ok(DidKey::Usable(key, weak)) => {
+        Ok(DidKey::Usable(key)) => {
             let jwk = key.jwk();
             let report = KeyReport {
                 method: Some("did:key"),
                 thumbprint: Some(jwk.thumbprint()),
                 jwk: Some(jwk),
-                refused: weak.then_some(Refusal::WeakKey),
                 ..KeyReport::new(KeySource::IssuerIdentifier)
             };
-            if weak {
-                // Checked at resolution, not left to the verifier (ARCHITECTURE §8).
-                let finding = Finding::error(
-                    Phase::Verify,
-                    Attribution::Input,
-                    FindingDetail::WeakKey {
-                        key: report.reference(),
-                        criterion: WeakKeyCriterion::SmallOrder,
-                    },
-                );
-                Resolution {
-                    findings: vec![finding],
-                    keys: vec![ProofKey {
-                        report,
-                        key: None,
-                        caller: None,
-                        // The finding above, which refuses it.
-                        refusals: vec![0],
-                        proved: None,
-                    }],
-                    unobtained: None,
-                }
-            } else {
-                Resolution {
-                    findings: Vec::new(),
-                    keys: vec![ProofKey {
-                        report,
-                        key: Some(key),
-                        caller: None,
-                        refusals: Vec::new(),
-                        proved: None,
-                    }],
-                    unobtained: None,
-                }
-            }
+            let mut resolution = Resolution::default();
+            let admitted = admit(&mut resolution, report, Some(key));
+            resolution.keys.push(admitted);
+            resolution
         }
     }
 }
@@ -1157,8 +1242,8 @@ fn method_of(identifier: &str) -> String {
 }
 
 enum DidKey {
-    /// The key, and whether it is weak.
-    Usable(PublicKey, bool),
+    /// The key, which may still be weak.
+    Usable(PublicKey),
     /// A key type vcrd can name, or not, but cannot use.
     Unusable {
         codec: u64,
@@ -1170,9 +1255,6 @@ enum DidKey {
 
 /// The multicodec key types ARCHITECTURE §8 lists that vcrd cannot yet use.
 const NAMED_CODECS: &[(u64, &str)] = &[
-    (0x1200, "p256-pub"),
-    (0x1201, "p384-pub"),
-    (0x1202, "p521-pub"),
     (0xe7, "secp256k1-pub"),
     (0x1205, "rsa-pub"),
     (0x1203, "ed448-pub"),
@@ -1203,6 +1285,20 @@ fn decode_did_key(identifier: &str) -> Result<DidKey, DidKeyProblem> {
     if let Some(&(codec, name)) = KEY_AGREEMENT_CODECS.iter().find(|(c, _)| *c == codec) {
         return Ok(DidKey::NotForSigning { codec, name });
     }
+    if let Some(&(crv, _, length)) = EC_CURVES.iter().find(|(_, c, _)| *c == codec) {
+        // A compressed SEC1 point, the form did:key v0.9 and the multicodec registry give:
+        // `0x02` or `0x03`, then x (SEC 1 v2.0 §2.3.3).
+        let expected = 1 + length;
+        if key.len() != expected {
+            return Err(DidKeyProblem::KeyLength {
+                expected,
+                found: key.len(),
+            });
+        }
+        return ec_key(crv, key)
+            .map(DidKey::Usable)
+            .ok_or(DidKeyProblem::PointInvalid);
+    }
     if codec != ED25519_PUB {
         let name = NAMED_CODECS
             .iter()
@@ -1214,8 +1310,7 @@ fn decode_did_key(identifier: &str) -> Result<DidKey, DidKeyProblem> {
         expected: 32,
         found: key.len(),
     })?;
-    let key = ed25519_key(key)?;
-    Ok(DidKey::Usable(PublicKey::Ed25519(key), key.is_weak()))
+    Ok(DidKey::Usable(PublicKey::Ed25519(ed25519_key(key)?)))
 }
 
 #[cfg(test)]
@@ -1625,7 +1720,7 @@ mod tests {
     #[test]
     fn names_a_key_type_it_cannot_use() {
         let hints = KeyHints {
-            issuer: Some(did_key(&[0x80, 0x24], &[2; 33])),
+            issuer: Some(did_key(&codec(0xe7), &[2; 33])),
             kid: None,
             embedded: None,
         };
@@ -1637,10 +1732,183 @@ mod tests {
         assert!(matches!(
             finding.detail,
             FindingDetail::DidKeyCodecUnsupported {
-                codec: 0x1200,
-                name: Some("p256-pub")
+                codec: 0xe7,
+                name: Some("secp256k1-pub")
             }
         ));
+    }
+
+    /// A multicodec code as the unsigned varint a `did:key` starts with.
+    fn codec(code: u64) -> Vec<u8> {
+        let mut buffer = unsigned_varint::encode::u64_buffer();
+        unsigned_varint::encode::u64(code, &mut buffer).to_vec()
+    }
+
+    /// A key on one of the curves vcrd verifies, and its SEC1 encodings.
+    struct EcKey {
+        crv: &'static str,
+        /// The multicodec code of a `did:key` holding it.
+        code: u64,
+        key: PublicKey,
+        compressed: Vec<u8>,
+        uncompressed: Vec<u8>,
+    }
+
+    /// A key on each curve vcrd verifies, from a fixed scalar.
+    fn ec_keys() -> Vec<EcKey> {
+        let p256 = *p256::ecdsa::SigningKey::from_slice(&[1; 32])
+            .unwrap()
+            .verifying_key();
+        let p384 = *p384::ecdsa::SigningKey::from_slice(&[1; 48])
+            .unwrap()
+            .verifying_key();
+        let mut scalar = [1; 66];
+        scalar[0] = 0;
+        let p521 = *p521::ecdsa::SigningKey::from_slice(&scalar)
+            .unwrap()
+            .verifying_key();
+        vec![
+            EcKey {
+                crv: "P-256",
+                code: 0x1200,
+                key: PublicKey::P256(p256),
+                compressed: p256.to_sec1_point(true).as_bytes().to_vec(),
+                uncompressed: p256.to_sec1_point(false).as_bytes().to_vec(),
+            },
+            EcKey {
+                crv: "P-384",
+                code: 0x1201,
+                key: PublicKey::P384(p384),
+                compressed: p384.to_sec1_point(true).as_bytes().to_vec(),
+                uncompressed: p384.to_sec1_point(false).as_bytes().to_vec(),
+            },
+            EcKey {
+                crv: "P-521",
+                code: 0x1202,
+                key: PublicKey::P521(p521),
+                compressed: p521.to_sec1_point(true).as_bytes().to_vec(),
+                uncompressed: p521.to_sec1_point(false).as_bytes().to_vec(),
+            },
+        ]
+    }
+
+    /// An EC key as a JWK, with these coordinates.
+    fn ec_jwk_text(crv: &str, x: &[u8], y: &[u8]) -> String {
+        let (x, y) = (URL_SAFE_NO_PAD.encode(x), URL_SAFE_NO_PAD.encode(y));
+        format!(r#"{{"kty": "EC", "crv": "{crv}", "x": "{x}", "y": "{y}"}}"#)
+    }
+
+    /// One key, one thumbprint: a key's compressed `did:key` (did:key v0.9 for P-256 and
+    /// P-384, the multicodec registry for P-521) and its JWK (RFC 7518 §6.2.1) decode to
+    /// the same key, of the type its `crv` names (DEVELOPMENT-PLAN.md, milestone 2, decided
+    /// 2026-11-29).
+    #[test]
+    fn an_ec_key_is_one_key_as_a_did_key_and_as_a_jwk() {
+        for EcKey {
+            crv,
+            code,
+            key,
+            compressed,
+            uncompressed,
+        } in ec_keys()
+        {
+            let resolution = resolve_issuer(&did_key(&codec(code), &compressed));
+            assert!(
+                resolution.findings.is_empty(),
+                "{crv}: {:?}",
+                resolution.findings
+            );
+            let [issuer] = resolution.keys.as_slice() else {
+                panic!("{crv}: {:?}", resolution.keys)
+            };
+            assert_eq!(issuer.key.as_ref(), Some(&key), "{crv}");
+            assert_eq!(issuer.report.refused, None, "{crv}");
+            let coordinates = &uncompressed[1..];
+            let (x, y) = coordinates.split_at(coordinates.len() / 2);
+            let parsed = jwk(&ec_jwk_text(crv, x, y)).unwrap();
+            assert_eq!(parsed.key.as_ref(), Some(&key), "{crv}");
+            assert_eq!(Some(&parsed.thumbprint), issuer.report.thumbprint.as_ref());
+            assert_eq!(parsed.public, key.jwk(), "{crv}");
+            assert_eq!(
+                key.key_type(),
+                KeyType {
+                    kty: "EC",
+                    crv: Some(crv)
+                }
+            );
+        }
+    }
+
+    /// The encodings an EC key may not have. A `did:key` holds a compressed point only
+    /// (did:key v0.9's table): an uncompressed one, and the identity's one-byte encoding
+    /// (SEC 1 v2.0 §2.3.3), are the wrong length; a third form at the right length, and an
+    /// x of 2^(8·length) − 1, at or above each curve's p, are not points. A JWK's
+    /// coordinates are each exactly a coordinate's length (RFC 7518 §6.2.1.2–6.2.1.3), even
+    /// when the bytes split elsewhere are a point, and together on the curve; the identity
+    /// has none, and (0, 0) is not on these curves.
+    #[test]
+    fn refuses_an_ec_key_in_any_other_encoding() {
+        for EcKey {
+            crv,
+            code,
+            compressed,
+            uncompressed,
+            ..
+        } in ec_keys()
+        {
+            let prefix = codec(code);
+            let expected = compressed.len();
+            assert_eq!(
+                undecodable(&did_key(&prefix, &uncompressed)),
+                DidKeyProblem::KeyLength {
+                    expected,
+                    found: uncompressed.len()
+                },
+                "{crv}"
+            );
+            assert_eq!(
+                undecodable(&did_key(&prefix, &[0])),
+                DidKeyProblem::KeyLength { expected, found: 1 },
+                "{crv}"
+            );
+            let mut hybrid = compressed.clone();
+            hybrid[0] = 0x04;
+            assert_eq!(
+                undecodable(&did_key(&prefix, &hybrid)),
+                DidKeyProblem::PointInvalid,
+                "{crv}"
+            );
+            let mut x_too_large = vec![0xff; expected];
+            x_too_large[0] = 0x02;
+            assert_eq!(
+                undecodable(&did_key(&prefix, &x_too_large)),
+                DidKeyProblem::PointInvalid,
+                "{crv}"
+            );
+            let coordinates = &uncompressed[1..];
+            let (x, y) = coordinates.split_at(coordinates.len() / 2);
+            let mut y_off_curve = y.to_vec();
+            *y_off_curve.last_mut().unwrap() ^= 1;
+            let zero = vec![0; x.len()];
+            // The point's own bytes, split one byte early: x short and y long, which
+            // together are the point, and would be a second thumbprint for its key.
+            let (x_short, x_last) = x.split_at(x.len() - 1);
+            let y_long = [x_last, y].concat();
+            for (case, x, y) in [
+                ("split one byte early", x_short, &y_long[..]),
+                ("not on the curve", x, &y_off_curve[..]),
+                ("(0, 0)", &zero[..], &zero[..]),
+            ] {
+                assert_eq!(
+                    jwk(&ec_jwk_text(crv, x, y)),
+                    Err(JwkProblem::KeyInvalid),
+                    "{crv} {case}"
+                );
+            }
+        }
+        // A curve vcrd does not verify is read, and refused by type.
+        let secp256k1 = jwk(&ec_jwk_text("secp256k1", &[1; 32], &[2; 32])).unwrap();
+        assert_eq!(secp256k1.key, None);
     }
 
     /// Each way the did:key v0.9 decoding can fail is named: the multibase prefix
@@ -1922,6 +2190,62 @@ mod tests {
                 unmet: Vec::new()
             }
         );
+    }
+
+    /// The Ed25519 identity point (y = 1), which has small order, as RFC 8032 §5.1.2
+    /// encodes it.
+    fn ed25519_identity() -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[0] = 1;
+        bytes
+    }
+
+    /// One weak-key check wherever a key enters resolution (DEVELOPMENT-PLAN.md, milestone
+    /// 2, decided 2026-11-29): an issuer `did:key`, a `did:key` `kid` and a header `jwk`
+    /// each give the key refused, with no proof, and `verify.weak_key` naming it. A key
+    /// set member is checked when the set is read (`key_set.rs`).
+    #[test]
+    fn a_weak_key_is_refused_wherever_it_comes_from() {
+        let did = did_key(&[0xed, 0x01], &ed25519_identity());
+        let x = URL_SAFE_NO_PAD.encode(ed25519_identity());
+        let kid = KeyHints {
+            issuer: None,
+            kid: Some(format!("{did}#key")),
+            embedded: None,
+        };
+        for (source, resolution) in [
+            ("issuer", resolve_issuer(&did)),
+            ("kid", resolve(&kid)),
+            ("jwk", with_embedded(None, &x)),
+        ] {
+            let [key] = resolution.keys.as_slice() else {
+                panic!("{source}: {:?}", resolution.keys)
+            };
+            assert_eq!(
+                (key.key.as_ref(), key.report.refused),
+                (None, Some(Refusal::WeakKey)),
+                "{source}"
+            );
+            let [finding] = resolution.findings.as_slice() else {
+                panic!("{source}: {:?}", resolution.findings)
+            };
+            assert_eq!(
+                (finding.code, finding.attribution, finding.severity),
+                ("verify.weak_key", Attribution::Input, Severity::Error),
+                "{source}"
+            );
+            assert!(
+                matches!(
+                    &finding.detail,
+                    FindingDetail::WeakKey {
+                        key: named,
+                        criterion: WeakKeyCriterion::SmallOrder,
+                    } if *named == key.report.reference()
+                ),
+                "{source}: {finding:?}"
+            );
+            assert_eq!(key.refusals, [0], "{source}");
+        }
     }
 
     #[test]
