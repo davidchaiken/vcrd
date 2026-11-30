@@ -946,9 +946,8 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   `alg-es512.jwt`, a `did:key` issuer on the matching curve, correctly signed (exit 0;
   ES512 is REQUIREMENTS §10's EUDI evidence point); `key-curve-mismatch.jwt`, `alg` ES384
   with a P-256 issuer key and a correct ES256 signature by it, which a verifier that takes
-  the algorithm from the key accepts (exit 4); `different-keys-correct.jwt`, a P-256
-  `did:key` issuer and a header `jwk` holding the key ECDSA public-key recovery gives for
-  the other R, both proofs correct whatever the opt-ins (exit 4); `alg-es256k.jwt`, the
+  the algorithm from the key accepts (exit 4); `different-keys-correct.jwt` (changed
+  2026-11-30, below); `alg-es256k.jwt`, the
   example with `alg` ES256K and 64 zero bytes, as `alg-ed448.jwt` is made, which takes
   `alg-ed448.jwt`'s place in slice 5's allowlist case (exit 6); and
   `did-key-secp256k1.jwt`, a `secp256k1-pub` issuer (SEC 2's compressed generator point)
@@ -965,6 +964,22 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   the binding of algorithm to key type, and the weak keys; (b) the algorithms, the
   signatures' checks, the known answers, ECDSA in the generator, and the fixtures; (c)
   the records.
+
+**Decided 2026-11-30**, in slice 6's round (b):
+
+- *Two different keys correct.* The fixture decided the day before, a header `jwk` holding
+  the key public-key recovery gives, cannot exist: that key depends on the signature,
+  which covers the header and payload, so no key inside the credential can be it. It can
+  only come with the caller's keys. The fixture is a committed key set example,
+  `fixtures/different-keys-correct.jwt` and its `.jwks.json`: an `https:` issuer, an ES256
+  signature, and two members without `kid`, the signer's key and the recovered one (SEC
+  1 v2.0 §4.1.6), both eligible (exit 4, whatever the opt-ins). As the other key set
+  examples, it comes from vcrd-cli's generator, which gains `p256` as a dev-dependency
+  (already a vcrd-core dependency), and has a launch configuration of its own, **vcrd:
+  different-keys-correct**, with a table of where to break in `docs/debugging.md`.
+- *What round (a) left to round (b):* `p521`'s RFC 6979 note is stale. Its signing gives
+  A.2.7's (r, s) for "sample" and "test", as `p256` and `p384` give A.2.5's and A.2.6's;
+  `rfc6979_known_answers` in `suites/jws.rs` checks all six.
 
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'

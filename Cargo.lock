@@ -1159,6 +1159,7 @@ dependencies = [
  "bs58",
  "clap",
  "ed25519-dalek",
+ "p256",
  "predicates",
  "serde",
  "serde_json",

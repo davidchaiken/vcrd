@@ -144,6 +144,69 @@ fn a_members_kid_unlike_the_headers_decides_only_when_lenient() {
     );
 }
 
+/// Two different keys whose proofs are both correct prevent success, whatever the
+/// opt-ins: `verify.different_keys_correct` names both, attributed to the input (exit 4),
+/// and the other key's correct proof is a warning (DEVELOPMENT-PLAN.md, milestone 2,
+/// decided 2026-11-24). Each member's key verifies the signature, checked with the
+/// crate rather than vcrd, so that the test exercises vcrd's rule, not a signature that
+/// fails for some other reason.
+#[test]
+fn two_different_keys_that_both_verify_prevent_success_whatever_the_opt_ins() {
+    use p256::ecdsa::signature::Verifier as _;
+    use p256::ecdsa::{Signature, VerifyingKey};
+
+    let name = "different-keys-correct";
+    let credential = fs::read_to_string(fixture(&format!("{name}.jwt"))).unwrap();
+    let (signing_input, signature) = credential.rsplit_once('.').unwrap();
+    let signature = Signature::from_slice(&support::b64_decode(signature)).unwrap();
+    let key_set: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture(&format!("{name}.jwks.json"))).unwrap())
+            .unwrap();
+    let members = key_set["keys"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    for member in members {
+        let coordinate = |c: &str| support::b64_decode(member[c].as_str().unwrap());
+        let sec1 = [vec![0x04], coordinate("x"), coordinate("y")].concat();
+        let key = VerifyingKey::from_sec1_bytes(&sec1).unwrap();
+        assert!(
+            key.verify(signing_input.as_bytes(), &signature).is_ok(),
+            "{member}"
+        );
+    }
+    assert_ne!(members[0], members[1]);
+
+    for opt_ins in [
+        &[][..],
+        &["--allow-embedded-key"],
+        &["--allow-key-override"],
+        &["--allow-embedded-key", "--allow-key-override"],
+    ] {
+        let out = verified(name, opt_ins, 4);
+        assert_eq!(
+            codes(&out, "error"),
+            ["verify.different_keys_correct"],
+            "{opt_ins:?} {out}"
+        );
+        let keys = out["proofs"][0]["key_provenance"]["keys"]
+            .as_array()
+            .unwrap();
+        assert_eq!(keys.len(), 2, "{opt_ins:?} {out}");
+        assert!(
+            keys.iter().all(|k| k["proof"] == "correct"),
+            "{opt_ins:?} {out}"
+        );
+        let named: Vec<&serde_json::Value> =
+            finding(&out, "verify.different_keys_correct")["detail"]["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| &k["thumbprint"])
+                .collect();
+        let listed: Vec<&serde_json::Value> = keys.iter().map(|k| &k["thumbprint"]).collect();
+        assert_eq!(named, listed, "{opt_ins:?} {out}");
+    }
+}
+
 /// In a `#[cfg(test)]` module so that the workspace's panic lints exempt it, as they do
 /// test functions (docs/reviews/milestone-0.md, gap 1).
 #[cfg(test)]

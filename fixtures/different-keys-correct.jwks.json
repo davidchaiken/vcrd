@@ -1,0 +1,16 @@
+{
+  "keys": [
+    {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "VxFm0grNWNgEJTLD75kwDY5iN06DK1Q00H3cJf0nnJk",
+      "y": "Ywe3uf41HFNfY0D9Xuvnm5o8NcWuzkQ0G_8h9_TvsUM"
+    },
+    {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "xPiJGbymTF9Ca0VFZhbBa-LsCNBCF9lGuK41BUq6X8Q",
+      "y": "M1TihSlW7G0bIA6T-arbrJ2wc6v-82P9ZLFCe17a4m4"
+    }
+  ]
+}

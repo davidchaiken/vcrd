@@ -62,6 +62,18 @@
       "sourceLanguages": ["rust"]
     },
     {
+      "name": "vcrd: different-keys-correct",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--bin=vcrd", "--package=vcrd-cli"],
+        "filter": { "name": "vcrd", "kind": "bin" }
+      },
+      "args": ["verify", "fixtures/different-keys-correct.jwt", "--now", "2026-10-01T00:00:00Z", "--key-set", "fixtures/different-keys-correct.jwks.json"],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    },
+    {
       "name": "vcrd: file in editor (current time)",
       "type": "lldb",
       "request": "launch",
@@ -84,11 +96,16 @@
         "examples/ed25519.jwt",
         "fixtures/alg-ed25519.jwt",
         "fixtures/alg-ed448.jwt",
+        "fixtures/alg-es256.jwt",
+        "fixtures/alg-es256k.jwt",
+        "fixtures/alg-es384.jwt",
+        "fixtures/alg-es512.jwt",
         "fixtures/alg-none.jwt",
         "fixtures/aud.jwt",
         "fixtures/canary.jwt",
         "fixtures/crit-unsupported.jwt",
         "fixtures/deep-nesting.jwt",
+        "fixtures/did-key-secp256k1.jwt",
         "fixtures/embedded-jwk-https-issuer.jwt",
         "fixtures/embedded-jwk-issuer-signed.jwt",
         "fixtures/embedded-jwk-only-tampered.jwt",
@@ -102,6 +119,7 @@
         "fixtures/iss-mismatch.jwt",
         "fixtures/issuer-missing.jwt",
         "fixtures/jws-json-flattened.json",
+        "fixtures/key-curve-mismatch.jwt",
         "fixtures/kid-missing.jwt",
         "fixtures/small-order-r.jwt",
         "fixtures/tampered-claim.jwt",

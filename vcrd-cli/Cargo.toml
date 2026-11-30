@@ -38,6 +38,10 @@ serde_json.workspace = true
 base64.workspace = true
 bs58.workspace = true
 ed25519-dalek.workspace = true
+# For fixtures/different-keys-correct.jwt, whose key set holds the key ECDSA public-key
+# recovery gives (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-30). Already a
+# vcrd-core dependency.
+p256.workspace = true
 sha2.workspace = true
 
 [lints]
