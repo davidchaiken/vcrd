@@ -44,7 +44,7 @@ policy in REQUIREMENTS §6. This section records the concrete choices that follo
 flowchart TB
     cli["vcrd-cli"] --> core["vcrd-core"]
     cli --> clidep["clap · tabled · serde<br/>(REQUIREMENTS §8)"]
-    core --> sig["signature primitives<br/>ed25519-dalek · p256 · p521 · rsa · hmac"]
+    core --> sig["signature primitives<br/>ed25519-dalek · p256 · p384 · p521 · rsa · hmac"]
     core --> hash["sha2"]
     core --> enc["encoding<br/>base64 · bs58 · unsigned-varint · serde_json"]
     core --> vals["values<br/>url · regex · time"]
@@ -56,10 +56,10 @@ ones it does not. `vcrd-core` depends on:
 | Role | Crate | Used for |
 |---|---|---|
 | EdDSA | `ed25519-dalek`, `curve25519-dalek` | Ed25519 verification, and whether a signature's R has small order (§8) |
-| ECDSA | `p256`, `p521` | ES256, ES512 |
+| ECDSA | `p256`, `p384`, `p521`, on `ecdsa` 0.17 and `elliptic-curve` 0.14 | ES256, ES384 and ES512, and P-256, P-384 and P-521 keys from a JWK or a `did:key` |
 | RSA | `rsa` | RS256 (PKCS #1 v1.5) |
 | MAC | `hmac` | HS256 |
-| Digest | `sha2` | SHA-256 and SHA-512 for every algorithm above |
+| Digest | `sha2` | SHA-256, SHA-384 and SHA-512 for every algorithm above |
 | JWS encoding | `base64` | base64url segments of the compact serialization |
 | `did:key` | `bs58`, `unsigned-varint` | base58btc, the multibase encoding `did:key` identifiers use (prefix `z`), and the multicodec key-type prefix |
 | JSON | `serde_json` | parsing untrusted input |
@@ -89,6 +89,19 @@ the derive macro is not used, and there is no color. It brings five crates, `tab
 `papergrid`, `bytecount`, `fnv` and `unicode-width`, under MIT or Apache-2.0; a sixth,
 `testing_table`, is in the lockfile but never built.
 
+Milestone 2 added `p256`, `p384` and `p521` 0.14 (DEVELOPMENT-PLAN.md, milestone 2, decided
+2026-11-13 and 2026-11-29): RustCrypto's generation that shares `sha2` 0.11 and `digest`
+0.11 with `ed25519-dalek` 3, so that `cargo tree --workspace -d` finds no crate in two
+versions. They are built without default features, with `ecdsa` alone: no `std`, which
+brings `getrandom`, no `pem` and no `precomputed-tables`. `ecdsa` 0.17 gives a verifying
+key only with its `algorithm` feature, which brings signing too, so `rfc6979`, and with it
+`hmac` 0.13, are linked though vcrd never calls them. The three brought 17 crates to the
+lockfile, under MIT or Apache-2.0; `fiat-crypto`, which `p384` uses, was already there.
+`ctutils` and `cmov` come through `crypto-bigint`, `sec1`, and `digest`'s `mac` feature,
+which `hmac` turns on for the whole build. vcrd-cli's tests sign with `p256` too, as a
+dev-dependency, for the one key set example made by ECDSA public-key recovery
+(`fixtures/different-keys-correct.jwks.json`).
+
 **No JOSE library.** REQUIREMENTS §10 has vcrd implement the JWS layer itself, so the
 graph contains no JOSE crate: vcrd's own code does algorithm policy, by-name rejection, and
 the binding of each algorithm to a key type, then calls the primitives directly
@@ -100,8 +113,27 @@ public key — so variable-time arithmetic leaks nothing. The one secret is an H
 the MAC comparison there is constant-time: `digest`'s `Mac::verify_slice` compares tags
 with `subtle`'s `ct_eq` (`digest-0.10.7/src/mac.rs:173`, the version in the prototype's
 lockfile). RSA padding checks are also constant-time
-(`rsa-0.9.10/src/algorithms/pkcs1v15.rs:143–147`). Audit status is not yet recorded; see
-§10 [C1].
+(`rsa-0.9.10/src/algorithms/pkcs1v15.rs:143–147`).
+
+**Audit status** (§10 [C1]), as each crate's README states it at the version in the
+lockfile, read on docs.rs on 2026-11-29 and 2026-11-30. None of these crates' timing can
+leak a secret in vcrd, which only verifies; their audit status bears on correctness.
+`rfc6979` and `hmac` are linked and unused until HS256; `rsa` and `hmac` join the table in
+milestone 2's slices 7 and 8.
+
+| Crate | Version | Audit | Constant time |
+|---|---|---|---|
+| `ed25519-dalek` | 3.0.0 | none stated | stated for signing, which vcrd does not do |
+| `curve25519-dalek` | 5.1.0 | none stated; part of 4.1.3 formally verified, with Verus | constant-time unless marked variable-time, believed to hold in the compiled code on x86_64 |
+| `p256`, `p384`, `p521` | 0.14.0 | "never been independently audited" | designed for it, with `subtle` and constant-time formulas; the generated assembly not assessed |
+| `ecdsa` | 0.17.0 | "never been independently audited" | left to the curve crates |
+| `elliptic-curve` | 0.14.3 | none stated | none stated |
+| `primeorder` | 0.14.0 | "never been independently audited" | as `p256` |
+| `primefield` | 0.14.0 | none stated | none stated |
+| `crypto-bigint` | 0.7.11 | by NCC Group, with no significant findings; the version not named, and the code "has diverged significantly" since | constant-time by default, checked in CI on x86_64 and aarch64 among others |
+| `fiat-crypto` | 0.3.0 | none stated; code extracted from the Coq fiat-crypto libraries | none stated |
+| `sha2` | 0.11.1 | none stated | none stated |
+| `ctutils`, `cmov` | 0.4.8, 0.5.4 | "never been independently audited"; each lists past advisories, and `cargo audit` reports none against these versions | guaranteed on x86_64 and aarch64, best effort elsewhere |
 
 ### Feature gates
 
@@ -799,7 +831,10 @@ or a signature of the wrong length, means no proof is attempted with any key, an
 does not succeed. Two different keys that both give correct proofs prevent success,
 whatever the caller's opt-ins. That is not a hypothetical case: from any ECDSA signature,
 public-key recovery computes a second public key under which the signature also verifies
-(milestone 2; milestone 1, with one algorithm and `verify_strict`, cannot produce it). The
+(SEC 1 v2.0 §4.1.6). That key depends on the signature, so it cannot be inside the
+credential the signature covers; it can come with the caller's keys
+(`fixtures/different-keys-correct.jwt` and its key set). EdDSA has no counterpart, since
+its challenge hashes the public key (RFC 8032 §5.1.7). The
 rules are necessary, not sufficient: an inspect error, an expired `exp` or an
 unimplemented `crit` still prevents success. An issuer key vcrd cannot obtain, such as one
 for a DID method it does not resolve, is not present, so a caller-supplied key decides,
@@ -872,17 +907,17 @@ show some of the rows at work.
 The identifier is decoded with multibase (base58btc, prefix `z`), then an unsigned-varint
 multicodec prefix names the key type:
 
-| Multicodec | Name | Decoded | Usable |
-|---|---|---|---|
-| `0xed` | ed25519-pub | yes | yes |
-| `0x1200` | p256-pub | yes, compressed SEC1 | yes |
-| `0x1201` | p384-pub | named only | no — needs ES384 (§10 [C3]) |
-| `0x1202` | p521-pub | yes, compressed SEC1 | yes |
-| `0xe7` | secp256k1-pub | named only | no — ES256K undecided (§10 [C3]) |
-| `0x1205` | rsa-pub | named only | no |
-| `0x1203` | ed448-pub | named only | no — Ed448 is not planned (§10 [C3]) |
-| `0xec` | x25519-pub | named only | never — a key-agreement key |
-| `0x1204` | x448-pub | named only | never — a key-agreement key |
+| Multicodec | Name | Decoded | Usable | Source |
+|---|---|---|---|---|
+| `0xed` | ed25519-pub | yes, 32 bytes | yes | did:key v0.9 |
+| `0x1200` | p256-pub | yes, compressed SEC1, 33 bytes | yes | did:key v0.9 |
+| `0x1201` | p384-pub | yes, compressed SEC1, 49 bytes | yes | did:key v0.9 |
+| `0x1202` | p521-pub | yes, compressed SEC1, 67 bytes | yes | the multicodec registry (draft); not in did:key v0.9's table |
+| `0xe7` | secp256k1-pub | named only | no — ES256K is a named follow-on (§10 [C4]) | did:key v0.9 |
+| `0x1205` | rsa-pub | named only | no | the multicodec registry |
+| `0x1203` | ed448-pub | named only | no — Ed448 is not planned (§10 [C3]) | the multicodec registry |
+| `0xec` | x25519-pub | named only | never — a key-agreement key | did:key v0.9 |
+| `0x1204` | x448-pub | named only | never — a key-agreement key | the multicodec registry |
 
 A codec vcrd can name but not use fails by name and is attributed to vcrd — REQUIREMENTS
 §10's by-name principle applied to key types. A key-agreement codec is attributed to the
@@ -890,6 +925,13 @@ input instead, as `verify.did_key_not_for_signing`: RFC 8037 §3.2 forbids signi
 X25519 and X448 keys. An Ed25519 key must be the canonical encoding of its point (RFC 8032
 §5.1.3), which `curve25519-dalek` does not check, so vcrd encodes the point again and
 compares; another encoding of the same point would give another `did:key` and thumbprint.
+A P-256, P-384 or P-521 key is a compressed SEC1 point (SEC 1 v2.0 §2.3.3), the form
+did:key v0.9's table gives and the multicodec registry names: an uncompressed point is
+refused for its length, and an x not less than the field's modulus, or not on the curve,
+as not a point. A compressed point has one encoding, so the key has one `did:key` and,
+through its JWK, one thumbprint. The Source column says where each code comes from: the
+codes did:key v0.9's table lists, or the multicodec registry's table, which vcrd follows
+for P-521 as an extension of the method.
 A component before the multibase value, which did:key v0.9's Create algorithm reads as a
 version and its syntax does not have, is reported as `version_present`.
 
@@ -1004,8 +1046,9 @@ hash of the secret, and the output is often shared more widely than the input.
 |---|---|---|
 | Ed25519 (RFC 9864 §2.2) | OKP, Ed25519 | `ed25519-dalek`, using `verify_strict` |
 | EdDSA, deprecated (RFC 9864 §4.1.2) | OKP, Ed25519 | as Ed25519, with `verify.algorithm_deprecated`, `info` |
-| ES256 | EC, P-256 | `p256` |
-| ES512 | EC, P-521 | `p521` |
+| ES256 (RFC 7518 §3.4) | EC, P-256 | `p256`, with SHA-256 |
+| ES384 | EC, P-384 | `p384`, with SHA-384 |
+| ES512 | EC, P-521 | `p521`, with SHA-512 |
 | RS256 | RSA | `rsa`, PKCS #1 v1.5 with SHA-256 |
 | HS256 | oct | `hmac`, `sha2` |
 
@@ -1031,20 +1074,36 @@ hash of the secret, and the output is often shared more widely than the input.
   before verify runs; a failed check is reported as for any other JWS. The suite
   implements no extension yet. Whether `crit` itself is well-formed is inspect's
   question.
-- **The resolved key's type must match the algorithm's.** Otherwise the result is a
-  key-type mismatch attributed to the input. This is the defense against algorithm
-  confusion: a token HMAC-signed with the issuer's public key is rejected here, not as an
-  unsupported algorithm, because HS256 *is* supported (finding 5).
+- **The resolved key's type must match the algorithm's**, its `kty` and its curve.
+  Otherwise the result is `verify.key_type_mismatch`, attributed to the input, and no
+  proof is made with that key. This is the defense against algorithm confusion: a token
+  HMAC-signed with the issuer's public key is rejected here, not as an unsupported
+  algorithm, because HS256 *is* supported (finding 5); an ES384 token whose key is on
+  P-256 is rejected here too (`fixtures/key-curve-mismatch.jwt`). The suite verifies
+  each pair of algorithm and key type it implements in an arm of its own, and any other
+  key is one the algorithm does not take; the key types each algorithm's definition names
+  (`ProofSuite::takes_key`) go in the finding, and a test holds the two to agree.
+- **An ECDSA signature is R and S side by side**, each the length of the curve's order
+  (RFC 7518 §3.4), not a DER encoding; any other length is `verify.signature_length`. An r
+  or s of 0, or not less than the order n, is `verify.signature_scalar_out_of_range`
+  (FIPS 186-5 §6.4.2). An s above n/2 is accepted, as FIPS 186-5 accepts it: anyone can
+  turn (r, s) into (r, n − s), and either verifies, so an ECDSA JWS's bytes do not
+  identify a credential, and no consumer should treat them as if they did
+  (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29).
 
 ### Weak keys
 
 REQUIREMENTS §10 requires rejecting key material that cannot bind a signature, reported as
-its own finding. The criteria, checked at resolution:
+its own finding. The criteria are checked at resolution, by one check,
+`PublicKey::weakness`, wherever a key comes from: an issuer `did:key`, a `did:key` `kid`
+and a header `jwk` give the key refused (`weak_key`), with no proof and `verify.weak_key`;
+a key set member's is checked when the set is read, and is `verify.key_set_weak_key` or
+rejects the set (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29). The criteria:
 
 | Algorithm | Criterion | Enforced by the crate? |
 |---|---|---|
 | EdDSA | a small-order public key is weak (`VerifyingKey::is_weak`); `verify_strict` also rejects a small-order signature point R, which vcrd checks first so that the finding names it (`verify.signature_small_order`). An S not less than the group order is invalid (RFC 8032 §5.1.7), and vcrd checks that too (`verify.signature_scalar_out_of_range`): `ed25519-dalek` accepts such an S when its `legacy_compatibility` feature is on, which Cargo turns on for the whole build if any crate in it asks | no — vcrd must check |
-| ES256, ES512 | the identity point is rejected; P-256 and P-521 have cofactor 1, so no other point has small order | yes — decoding rejects the identity (`elliptic-curve-0.13.8/src/public_key.rs:232`) |
+| ES256, ES384, ES512 | the identity point; P-256, P-384 and P-521 have cofactor 1, so no other point has small order | yes, and no encoding vcrd decodes can hold it: a `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length, a JWK has no coordinates for it, and (0, 0) is not on these curves. `elliptic-curve` 0.14.3 also refuses it, in `PublicKey::from_sec1_point` |
 | RS256 | modulus of at least 2048 bits (RFC 7518 §3.3, a MUST); odd exponent of at least 3 | partly — `RsaPublicKey::new` rejects even and out-of-range exponents, but sets no minimum modulus (`rsa-0.9.10/src/key.rs:501–533`) |
 | HS256 | key of at least 256 bits (RFC 7518 §3.2, a MUST) | no |
 
@@ -1057,9 +1116,9 @@ mechanism and its status:
 
 | Threat | Mechanism | Section | Status |
 |---|---|---|---|
-| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`; the binding to key type tested with ECDSA, RSA and HMAC in milestone 2 |
-| false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time |
-| false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA; tested by `fixtures/weak-key.jwt` and `small-order-r.jwt` |
+| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; with RSA and HMAC keys in milestone 2's slices 7 and 8 |
+| false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time, and two different keys with correct proofs by `fixtures/different-keys-correct.jwt` |
+| false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA and ECDSA, for every key source; tested by `fixtures/weak-key.jwt` and `small-order-r.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source; RSA and HMAC in milestone 2's slices 7 and 8 |
 | false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | designed; in the prototype |
 | verification steered to fetch key material from an attacker-chosen location | the blocking rule stops verify on a dangerous inspect failure | §4 | designed; no case implemented |
 | crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | designed; the prototype's limits were misordered |
@@ -1215,27 +1274,41 @@ change.
 
 ### [C] Crates and algorithm coverage
 
-- **[C1] Record the audit status of each cryptographic dependency.** REQUIREMENTS §6
+- ~~**[C1] Record the audit status of each cryptographic dependency.** REQUIREMENTS §6
   requires well-audited crates, and §12 asks for a note at selection wherever constant-time
   handling is undocumented. `p521` is the least mature of the set: the prototype found an
   accessor gated on a feature the crate does not declare, no `Debug` on its verifying key,
-  and no RFC 6979 support (finding 5).
-- **[C2] Choose the elliptic-curve crate generation.** The prototype used the 0.13 line so
+  and no RFC 6979 support (finding 5).~~ Resolved in milestone 2, slice 6: §2, "Audit
+  status", from each crate's README at the version in the lockfile. `p521` 0.14's keys are
+  `ecdsa`'s generic types, which have `Debug`, and no accessor is gated; its signing gives
+  RFC 6979 A.2.7's answers, though a note in its own test says otherwise
+  (`rfc6979_known_answers` in `vcrd-core/src/suites/jws.rs`). `rsa` and `hmac` join the
+  table in slices 7 and 8.
+- ~~**[C2] Choose the elliptic-curve crate generation.** The prototype used the 0.13 line so
   that `p256` and `p521` share one generation of their common traits; a 0.14 line exists
   and may fix the `p521` issues in [C1]. Milestone 1 took `ed25519-dalek` 3 with `sha2`
   0.11 (§2). `p256` and `p521` 0.14 are published; check that they use the same `sha2`
-  when adding them, and whether `p521` 0.14 fixes [C1].
+  when adding them, and whether `p521` 0.14 fixes [C1].~~ Resolved in milestone 2, slice
+  6: the 0.14 line, `p256`, `p384` and `p521` 0.14.0 on `ecdsa` 0.17.0 and
+  `elliptic-curve` 0.14.3, which share `sha2` 0.11 with `ed25519-dalek` 3, with no crate
+  in two versions (§2). It fixes [C1]'s `p521` issues.
 - **[C3] Extend algorithm coverage.** REQUIREMENTS §10 asks for coverage as broad as
-  practical. The prototype verified EdDSA, ES256, ES512, RS256, and HS256; ES384, the PS
-  family, and RS384/RS512 remain, and ES256K needs a decision. The fixture for an
-  unsupported algorithm, `fixtures/alg-ed448.jwt`, needs one that stays unsupported: if
-  Ed448 is ever implemented, move the fixture to another.
+  practical. The prototype verified EdDSA, ES256, ES512, RS256, and HS256. Decided
+  2026-11-13 (DEVELOPMENT-PLAN.md, milestone 2): every signature algorithm of RFC 7518
+  §3.1 but `none`; ES256K a named follow-on, [C4]; Ed448 not planned, chosen as a
+  convenient example of an unsupported algorithm because it is rarely used, and to be
+  supported if it becomes widely adopted or a user asks for it. ES256, ES384 and
+  ES512 are verified since milestone 2's slice 6; the RS and PS families come in slice 7,
+  and the HS family in slice 8. The fixture for an unsupported algorithm,
+  `fixtures/alg-ed448.jwt`, needs one that stays unsupported: when Ed448 is supported,
+  the fixture moves to another algorithm.
 - **[C4] ES256K** (RFC 8812), left out of milestone 2's coverage (DEVELOPMENT-PLAN.md,
-  milestone 2, decided 2026-11-13). It would add `k256`, another crate for [C1]; and
-  whether RFC 8812 allows a signature whose S is in the upper half of the group order,
-  and whether `k256` accepts one, needs reading first. Milestone 2's exit criteria use an
-  ES256K credential as the unsupported algorithm, and a `secp256k1-pub` `did:key` as the
-  codec vcrd names but cannot use; implementing ES256K moves both to others.
+  milestone 2, decided 2026-11-13). It would add `k256` (0.14.0, the generation of
+  `p256`), another crate for [C1]; and whether RFC 8812 allows a signature whose S is in
+  the upper half of the group order, and whether `k256` accepts one, needs reading first.
+  Milestone 2's exit criteria use `fixtures/alg-es256k.jwt` as the unsupported
+  algorithm, and `fixtures/did-key-secp256k1.jwt` for the codec vcrd names but cannot
+  use; implementing ES256K moves both to others.
 - **[C5] ML-DSA** (RFC 9964): `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`, registered in
   IANA's JWS algorithms after [C3]'s decision of 2026-11-13, with RFC 9964's key type
   `AKP`. An allowlist may name them (DEVELOPMENT-PLAN.md, milestone 2, decided

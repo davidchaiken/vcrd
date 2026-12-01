@@ -391,8 +391,11 @@ which lldb matters change with it.
 - *Algorithms ([C3]).* Every signature algorithm of RFC 7518 §3.1 except `none`: HS256,
   HS384, HS512, RS256, RS384, RS512, ES256, ES384, ES512, PS256, PS384 and PS512, beside
   Ed25519 and EdDSA. ES256K is a named follow-on, ARCHITECTURE §10 [C4]; Ed448 is not
-  planned. With ES384, a `p384-pub` `did:key` is decoded, so the exit criteria's codec
-  that vcrd names but cannot use is `secp256k1-pub`.
+  planned. It was chosen as a convenient example of an unsupported algorithm because it is
+  rarely used (`fixtures/alg-ed448.jwt`); if it becomes widely adopted, or a user asks
+  for it, vcrd should support it, and another algorithm takes its place as the example
+  (reason recorded 2026-11-30). With ES384, a `p384-pub` `did:key` is decoded, so the
+  exit criteria's codec that vcrd names but cannot use is `secp256k1-pub`.
 - *Crates ([C2]).* RustCrypto's generation that shares `sha2` 0.11 with `ed25519-dalek` 3:
   `p256`, `p384` and `p521` 0.14, `rsa` 0.10 and `hmac` 0.13, checked when added with
   `cargo tree -d`; verification features only, and signing features only in
@@ -1224,9 +1227,10 @@ while features are being added. The tasks known so far:
 - *The weekly CI run's failures*: a new RustSec advisory against an unchanged `Cargo.lock`.
   The failure is emailed to whoever last changed the schedule line in `ci.yml`.
 - *The tools the Makefile pins*: cargo-hack, cargo-deny and cargo-audit.
-- *The cryptographic crates' audit status* ([C1], recorded in slice 6 of milestone 2). A
-  release candidate, or an advisory against a chosen version, comes back for decision
-  (milestone 2, decided 2026-11-13).
+- *The cryptographic crates' audit status* ([C1], recorded in slice 6 of milestone 2):
+  ARCHITECTURE §2's table, "Audit status", read again from each crate's README whenever
+  `Cargo.lock` moves one to a new version. A release candidate, or an advisory against a
+  chosen version, comes back for decision (milestone 2, decided 2026-11-13).
 - *The standards vcrd implements*, checked for updates, especially the cryptographic
   suites; and the registries and data it depends on: IANA's JOSE algorithm registry (the
   allowlist), the multicodec table (`did:key` codecs) and, from milestone 5, the pinned
