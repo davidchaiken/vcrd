@@ -72,15 +72,87 @@ fn alg_none_is_rejected() {
     assert_eq!(out["proofs"][0]["outcome"], "not_attempted");
 }
 
+/// Ed448, which no milestone plans, and ES256K, a named follow-on (ARCHITECTURE §10 [C3],
+/// [C4]), are each named with the algorithms vcrd implements.
 #[test]
 fn an_algorithm_vcrd_does_not_implement_is_rejected_by_name() {
-    let out = verify_fixture("alg-ed448.jwt", 6);
-    let f = finding(&out, "verify.algorithm_unsupported", "vcrd", "error");
+    for (fixture, declared) in [("alg-ed448.jwt", "Ed448"), ("alg-es256k.jwt", "ES256K")] {
+        let out = verify_fixture(fixture, 6);
+        let f = finding(&out, "verify.algorithm_unsupported", "vcrd", "error");
+        assert_eq!(
+            f["detail"],
+            json!({
+                "type": "algorithm_unsupported",
+                "declared": declared,
+                "supported": ["Ed25519", "EdDSA", "ES256", "ES384", "ES512"],
+            })
+        );
+        assert_eq!(out["proofs"][0]["outcome"], "not_attempted");
+    }
+}
+
+/// ES256, ES384 and ES512 (RFC 7518 §3.4), each from a `did:key` issuer on its curve:
+/// the key is decoded, its proof is correct, and nothing else is said. ES512 is
+/// REQUIREMENTS §10's EUDI evidence point.
+#[test]
+fn each_ecdsa_algorithm_verifies_with_a_key_on_its_curve() {
+    for (fixture, algorithm, crv) in [
+        ("alg-es256.jwt", "ES256", "P-256"),
+        ("alg-es384.jwt", "ES384", "P-384"),
+        ("alg-es512.jwt", "ES512", "P-521"),
+    ] {
+        let out = verify_fixture(fixture, 0);
+        let proof = &out["proofs"][0];
+        assert_eq!(proof["algorithm"], algorithm, "{fixture}");
+        assert_eq!(proof["outcome"], "correct", "{fixture}");
+        assert_eq!(out["findings"], json!([]), "{fixture}");
+        let key = &proof["key_provenance"]["keys"][0];
+        assert_eq!(key["kinds"], json!(["issuer_identifier"]), "{fixture}");
+        assert_eq!(key["method"], "did:key", "{fixture}");
+        assert_eq!(
+            (&key["jwk"]["kty"], &key["jwk"]["crv"]),
+            (&json!("EC"), &json!(crv)),
+            "{fixture}"
+        );
+    }
+}
+
+/// ES384 with a P-256 key: the algorithm is bound to its curve, so no proof is made,
+/// though the signature is a correct ES256 one by that key (vcrd-core/tests/fixtures.rs;
+/// ARCHITECTURE §8).
+#[test]
+fn an_algorithm_for_another_curve_is_a_key_type_mismatch() {
+    let out = verify_fixture("key-curve-mismatch.jwt", 4);
+    let f = finding(&out, "verify.key_type_mismatch", "input", "error");
     assert_eq!(
         f["detail"],
-        json!({"type": "algorithm_unsupported", "declared": "Ed448", "supported": ["Ed25519", "EdDSA"]})
+        json!({
+            "type": "key_type_mismatch",
+            "algorithm": "ES384",
+            "key_type": {"kty": "EC", "crv": "P-256"},
+            "expected": [{"kty": "EC", "crv": "P-384"}],
+        })
     );
-    assert_eq!(out["proofs"][0]["outcome"], "not_attempted");
+    assert_eq!(codes(&out), ["verify.key_type_mismatch"]);
+    let proof = &out["proofs"][0];
+    assert_eq!(proof["outcome"], "not_attempted");
+    assert_eq!(proof["key_provenance"]["keys"][0]["proof"], "not_attempted");
+}
+
+/// A `secp256k1-pub` `did:key` declaring ES256K: vcrd names both, and can use neither
+/// (milestone 2's exit criteria; ARCHITECTURE §10 [C4]).
+#[test]
+fn a_secp256k1_did_key_and_es256k_are_each_named() {
+    let out = verify_fixture("did-key-secp256k1.jwt", 6);
+    let codec = finding(&out, "verify.did_key_codec_unsupported", "vcrd", "error");
+    assert_eq!(
+        codec["detail"],
+        json!({"type": "did_key_codec_unsupported", "codec": "0xe7", "name": "secp256k1-pub"})
+    );
+    finding(&out, "verify.algorithm_unsupported", "vcrd", "error");
+    let key = &out["proofs"][0]["key_provenance"]["keys"][0];
+    assert_eq!(key["refused"], "type_unsupported");
+    assert_eq!(key["thumbprint"], json!(null));
 }
 
 /// RFC 9864 §2.2: `Ed25519` is EdDSA with the Ed25519 parameter set, which is what

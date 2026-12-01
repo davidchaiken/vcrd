@@ -174,10 +174,10 @@ fn inspect_ignores_the_flag() {
 #[test]
 fn the_exit_criteria_cases() {
     let alg_ed25519 = fixture("alg-ed25519.jwt");
-    let alg_ed448 = fixture("alg-ed448.jwt");
+    let alg_es256k = fixture("alg-es256k.jwt");
     let unsupported = json!({
         "code": "verify.algorithm_unsupported", "attribution": "vcrd",
-        "detail": {"type": "algorithm_unsupported", "declared": "Ed448", "supported": supported()},
+        "detail": {"type": "algorithm_unsupported", "declared": "ES256K", "supported": supported()},
     });
     let not_allowed = |declared: &str, allowed: &[&str]| {
         json!({
@@ -193,10 +193,10 @@ fn the_exit_criteria_cases() {
             vec![not_allowed("Ed25519", &["ES256"])],
         ),
         (
-            &alg_ed448,
+            &alg_es256k,
             "Ed25519",
             6,
-            vec![unsupported, not_allowed("Ed448", &["Ed25519"])],
+            vec![unsupported, not_allowed("ES256K", &["Ed25519"])],
         ),
         (&EXAMPLE.to_owned(), "Ed25519", 0, vec![]),
         (&alg_ed25519, "EdDSA", 0, vec![]),

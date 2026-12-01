@@ -25,6 +25,14 @@ pub fn vcrd() -> Command {
     Command::cargo_bin("vcrd").unwrap()
 }
 
+/// Base64url without padding (RFC 7515 §2), decoded.
+pub fn b64_decode(text: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .unwrap()
+}
+
 /// Runs vcrd with `--format json` added, asserts the exit code, and parses stdout as
 /// the one JSON document.
 pub fn json(command: &mut Command, code: i32) -> Value {

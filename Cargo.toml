@@ -34,6 +34,13 @@ clap = { version = "4.6", features = ["derive"] }
 # default-features = false enables none of its features beyond what that does.
 curve25519-dalek = { version = "5.0", default-features = false }
 ed25519-dalek = "3.0"
+# ES256, ES384 and ES512, and their keys (DEVELOPMENT-PLAN.md, milestone 2, decided
+# 2026-11-29). `ecdsa` alone, without `std` (which brings `getrandom`), `pem` or
+# `precomputed-tables`. ecdsa 0.17 gives `VerifyingKey` only with signing, so vcrd links
+# signing code it never calls.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 # Lexical checks against the grammars standards publish, such as XML Schema's
 # dateTimeStamp. The patterns are ASCII, so the default Unicode tables are left out.
 regex = { version = "1.13", default-features = false, features = ["std"] }

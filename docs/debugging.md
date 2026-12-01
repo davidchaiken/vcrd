@@ -62,14 +62,14 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
 
 ## The launch configurations
 
-`.vscode/launch.json` holds six, in the Run and Debug view:
+`.vscode/launch.json` holds seven, in the Run and Debug view:
 
 - **vcrd: pick an input** asks for a subcommand, `verify` or `inspect`, and an input
   from `examples/` or `fixtures/`; type to filter the list. It passes
   `--now 2026-10-01T00:00:00Z`, the clock the tests use (`NOW` in
   `vcrd-cli/tests/support/mod.rs`), so that an input gives the result its tests expect.
-  The list leaves out the examples of key sets, since it cannot pass `--key-set`; the
-  three configurations below run them. The set of inputs should be correct, because the
+  The list leaves out the credentials with key sets beside them, since it cannot pass
+  `--key-set`; the configurations below that pass `--key-set` run them. The set of inputs should be correct, because the
   test `vcrd-cli/tests/debugging.rs` fails when a file in either directory is in no
   configuration.
 - **vcrd: allow-embedded-key**, **vcrd: allow-key-override** and **vcrd: key-set** each
@@ -89,6 +89,10 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
   fixtures/key-set-kid-not-header-kid.jwks.json` with it. The one member names its key
   by another `kid` than the header's: strict checks make it ineligible, and lenient ones
   let it decide.
+- **vcrd: different-keys-correct** runs `verify fixtures/different-keys-correct.jwt
+  --key-set fixtures/different-keys-correct.jwks.json`. Two members hold different keys
+  that both verify the one ES256 signature, and success is impossible whatever the
+  opt-ins.
 - **vcrd: file in editor (current time)** runs the subcommand on the file in the active
   editor tab, with the system clock. Use it for a credential from outside the
   repository.
@@ -215,6 +219,12 @@ Run with **vcrd: key-set-checks**, once with `strict` and once with `lenient`:
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
 | Whether each member is eligible, and which key the rules consult | `fixtures/key-set-kid-not-header-kid.jwt` | `choose_caller_key` | Step Over past `standings`: each member's `correct`, `kid_differs` and `eligible`, which is false with `strict` and true with `lenient`. Step Over to its last line: `resolution->keys`, whose first key, with `caller` set to `Consulted`, is the member's key with `lenient`, and the refused key that stands in for it with `strict` | `vcrd-core/src/keys.rs` |
+
+Run with **vcrd: different-keys-correct**:
+
+| To see | Input | Break in | Look at | File |
+|---|---|---|---|---|
+| Two different keys whose proofs are both correct, which prevents success whatever the opt-ins (ARCHITECTURE §8, "Keys and proofs") | `fixtures/different-keys-correct.jwt` | `decide` | At the breakpoint: `keys`, two with `correct` set. Step Over to its last line: `unmet`, which holds `OneKeyCorrect` | `vcrd-core/src/keys.rs` |
 
 ### The opt-ins
 

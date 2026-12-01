@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 
 use crate::keys::{KeySource, Refusal};
-use crate::registry::{FormatId, SuiteId};
+use crate::registry::{FormatId, KeyType, SuiteId};
 use crate::report::{Phase, ProofOutcome};
 
 /// One condition a phase found.
@@ -344,6 +344,15 @@ pub enum FindingDetail {
         declared: &'static str,
         replacement: Option<&'static str>,
     },
+    /// The key is of a type the declared algorithm does not take (ARCHITECTURE §8): its
+    /// `kty`, or its curve. The defense against algorithm confusion; attributed to the
+    /// input, and no proof is made. `expected` lists the key types the algorithm's
+    /// definition names, whether or not vcrd implements them.
+    KeyTypeMismatch {
+        algorithm: &'static str,
+        key_type: KeyType<'static>,
+        expected: Vec<KeyType<'static>>,
+    },
     /// The signature has the wrong length for its algorithm.
     SignatureLength {
         algorithm: &'static str,
@@ -481,6 +490,16 @@ pub enum FindingDetail {
         /// The members with the `kid` and the key type, by position in `keys`; boxed, as
         /// the members of the next findings are, so that a finding stays small.
         members: Box<[usize]>,
+    },
+    /// A member of the caller's key set holds a weak key (ARCHITECTURE §8, "Weak keys"),
+    /// which is not used. A warning attributed to caller policy, with `--key-set-checks
+    /// lenient`; with `strict`, the set is rejected (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-11-29).
+    KeySetWeakKey {
+        /// Its position in `keys`, from 0.
+        index: usize,
+        kid: Option<String>,
+        criterion: WeakKeyCriterion,
     },
     /// One key in two or more members of the caller's key set. A warning attributed to
     /// caller policy, in either mode.
@@ -637,6 +656,7 @@ impl FindingDetail {
             FindingDetail::AlgorithmUnsupported { .. } => "verify.algorithm_unsupported",
             FindingDetail::AlgorithmNotAllowed { .. } => "verify.algorithm_not_allowed",
             FindingDetail::AlgorithmDeprecated { .. } => "verify.algorithm_deprecated",
+            FindingDetail::KeyTypeMismatch { .. } => "verify.key_type_mismatch",
             FindingDetail::SignatureLength { .. } => "verify.signature_length",
             FindingDetail::SignatureInvalid { .. } => "verify.signature_invalid",
             FindingDetail::SignatureSmallOrder { .. } => "verify.signature_small_order",
@@ -661,6 +681,7 @@ impl FindingDetail {
             FindingDetail::KeySetMemberIgnored { .. } => "verify.key_set_member_ignored",
             FindingDetail::KeySetPrivateKey { .. } => "verify.key_set_private_key",
             FindingDetail::KeySetKidRepeated { .. } => "verify.key_set_kid_repeated",
+            FindingDetail::KeySetWeakKey { .. } => "verify.key_set_weak_key",
             FindingDetail::KeySetKeyRepeated { .. } => "verify.key_set_key_repeated",
             FindingDetail::KeySetKidNotHeaderKid { .. } => "verify.key_set_kid_not_header_kid",
             FindingDetail::CallerKeyNotFound { .. } => "verify.caller_key_not_found",
@@ -810,7 +831,9 @@ pub enum JwkProblem {
     /// A member the key type requires, and its thumbprint covers, is absent or not a
     /// string.
     MemberMissing { member: &'static str },
-    /// An Ed25519 key's `x` is not 32 bytes of strict base64url, or not a point.
+    /// An Ed25519 key's `x` is not 32 bytes of strict base64url, or not a point; or an EC
+    /// key's `x` or `y` is not strict base64url of its curve's coordinate length, or the
+    /// two are not a point on the curve (RFC 7518 §6.2.1.2–6.2.1.3).
     KeyInvalid,
 }
 
@@ -831,7 +854,8 @@ pub enum KeySetMemberProblem {
     /// `kid`, `alg` or `use` is not a string, or `key_ops` is not an array of strings
     /// (RFC 7517 §4.2–4.5).
     ParameterInvalid { parameter: &'static str },
-    /// The parameters do not decode to a key, such as an Ed25519 `x` that is not a point.
+    /// The parameters do not decode to a key, such as an Ed25519 `x` that is not a point,
+    /// or an EC `x` shorter than its curve's coordinates.
     KeyInvalid,
 }
 

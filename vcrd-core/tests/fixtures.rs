@@ -60,6 +60,31 @@ fn a_lax_verifier_accepts_the_weak_key_and_small_order_signatures() {
     }
 }
 
+/// `key-curve-mismatch.jwt` declares ES384, and its signature is a correct ES256 one by
+/// its P-256 issuer key: a verifier that takes the algorithm from the key accepts it, so
+/// that its test exercises vcrd's binding of algorithm to curve, not a signature that
+/// fails for some other reason (ARCHITECTURE §8).
+#[test]
+fn a_verifier_that_follows_the_key_accepts_the_curve_mismatch() {
+    use p256::ecdsa::signature::Verifier as _;
+
+    let path = generate::repo_root().join("fixtures/key-curve-mismatch.jwt");
+    let token = std::fs::read_to_string(path).unwrap();
+    let (signing_input, signature) = token.rsplit_once('.').unwrap();
+    let generate::EcdsaKey::P256(key) =
+        generate::EcdsaKey::new("ES256", &generate::ecdsa_issuer_label("ES256"))
+    else {
+        panic!("a P-256 key")
+    };
+    let signature = generate::b64_decode(signature);
+    let signature = p256::ecdsa::Signature::from_slice(&signature).unwrap();
+    assert!(
+        key.verifying_key()
+            .verify(signing_input.as_bytes(), &signature)
+            .is_ok()
+    );
+}
+
 #[test]
 #[ignore = "rewrites the committed fixtures"]
 fn regenerate() {
@@ -135,7 +160,156 @@ mod generate {
             ("fixtures/header-member-types.jwt", header_member_types()),
             ("fixtures/aud.jwt", aud()),
             ("fixtures/alg-ed25519.jwt", alg_ed25519()),
+            ("fixtures/alg-es256.jwt", alg_ecdsa("ES256")),
+            ("fixtures/alg-es384.jwt", alg_ecdsa("ES384")),
+            ("fixtures/alg-es512.jwt", alg_ecdsa("ES512")),
+            ("fixtures/key-curve-mismatch.jwt", key_curve_mismatch()),
+            ("fixtures/alg-es256k.jwt", alg_es256k()),
+            ("fixtures/did-key-secp256k1.jwt", did_key_secp256k1()),
         ]
+    }
+
+    /// A key for one of the ECDSA algorithms (RFC 7518 §3.4).
+    pub enum EcdsaKey {
+        P256(p256::ecdsa::SigningKey),
+        P384(p384::ecdsa::SigningKey),
+        P521(p521::ecdsa::SigningKey),
+    }
+
+    impl EcdsaKey {
+        /// The algorithm's key, from a seed derived from a label: as many octets of its
+        /// SHA-512 as the curve's scalars have, P-521's with two zero octets before them,
+        /// so that each is less than the group order.
+        pub fn new(algorithm: &str, label: &str) -> Self {
+            let seed = Sha512::digest(label.as_bytes());
+            match algorithm {
+                "ES256" => {
+                    EcdsaKey::P256(p256::ecdsa::SigningKey::from_slice(&seed[..32]).unwrap())
+                }
+                "ES384" => {
+                    EcdsaKey::P384(p384::ecdsa::SigningKey::from_slice(&seed[..48]).unwrap())
+                }
+                "ES512" => {
+                    let scalar = [&[0, 0][..], &seed[..]].concat();
+                    EcdsaKey::P521(p521::ecdsa::SigningKey::from_slice(&scalar).unwrap())
+                }
+                other => panic!("{other} is not an ECDSA algorithm"),
+            }
+        }
+
+        /// Its `did:key`: base58btc of the curve's multicodec prefix, as an unsigned
+        /// varint, and the compressed SEC1 point (did:key v0.9 for P-256 and P-384, the
+        /// multicodec registry for P-521).
+        fn did_key(&self) -> String {
+            let compressed = |point: &[u8]| point.to_vec();
+            let (code, point) = match self {
+                EcdsaKey::P256(key) => (
+                    0x1200,
+                    compressed(key.verifying_key().to_sec1_point(true).as_bytes()),
+                ),
+                EcdsaKey::P384(key) => (
+                    0x1201,
+                    compressed(key.verifying_key().to_sec1_point(true).as_bytes()),
+                ),
+                EcdsaKey::P521(key) => (
+                    0x1202,
+                    compressed(key.verifying_key().to_sec1_point(true).as_bytes()),
+                ),
+            };
+            did_key_of_codec(code, &point)
+        }
+
+        /// R || S over `message` (RFC 7518 §3.4), with the curve's SHA-2 hash; RFC 6979's
+        /// deterministic k makes it the same on every run.
+        pub fn sign(&self, message: &[u8]) -> Vec<u8> {
+            match self {
+                EcdsaKey::P256(key) => {
+                    let signature: p256::ecdsa::Signature = key.sign(message);
+                    signature.to_bytes().to_vec()
+                }
+                EcdsaKey::P384(key) => {
+                    let signature: p384::ecdsa::Signature = key.sign(message);
+                    signature.to_bytes().to_vec()
+                }
+                EcdsaKey::P521(key) => {
+                    let signature: p521::ecdsa::Signature = key.sign(message);
+                    signature.to_bytes().to_vec()
+                }
+            }
+        }
+
+        /// A compact JWS (RFC 7515 §7.1) of this header and payload, signed by it.
+        fn sign_jws(&self, header: &Value, payload: &Value) -> Vec<u8> {
+            let signing_input = format!("{}.{}", b64_json(header), b64_json(payload));
+            let signature = self.sign(signing_input.as_bytes());
+            format!("{signing_input}.{}", b64(&signature)).into_bytes()
+        }
+    }
+
+    /// `did:key` for a multicodec code and the key's bytes, as its codec encodes them.
+    fn did_key_of_codec(code: u64, key: &[u8]) -> String {
+        let mut buffer = unsigned_varint::encode::u64_buffer();
+        let prefix = unsigned_varint::encode::u64(code, &mut buffer);
+        format!(
+            "did:key:z{}",
+            bs58::encode([prefix, key].concat()).into_string()
+        )
+    }
+
+    /// The label of the issuer key of `alg-es256.jwt`, `alg-es384.jwt` and `alg-es512.jwt`.
+    pub fn ecdsa_issuer_label(algorithm: &str) -> String {
+        format!("vcrd fixture: {algorithm} issuer")
+    }
+
+    /// The curated example's payload from a `did:key` issuer on the algorithm's curve,
+    /// signed with that algorithm (RFC 7518 §3.4). Correctly signed. `alg-es512.jwt` is
+    /// REQUIREMENTS §10's EUDI evidence point.
+    fn alg_ecdsa(algorithm: &str) -> Vec<u8> {
+        let key = EcdsaKey::new(algorithm, &ecdsa_issuer_label(algorithm));
+        let (mut header, payload) = credential_parts(&key.did_key());
+        header["alg"] = json!(algorithm);
+        key.sign_jws(&header, &payload)
+    }
+
+    /// `alg` ES384, with `alg-es256.jwt`'s P-256 issuer key, and a correct ES256 signature
+    /// by that key: a verifier that takes the algorithm from the key accepts it, where the
+    /// algorithm is bound to its curve (ARCHITECTURE §8).
+    fn key_curve_mismatch() -> Vec<u8> {
+        let key = EcdsaKey::new("ES256", &ecdsa_issuer_label("ES256"));
+        let (mut header, payload) = credential_parts(&key.did_key());
+        header["alg"] = json!("ES384");
+        key.sign_jws(&header, &payload)
+    }
+
+    /// The example declaring `alg: ES256K` (RFC 8812), which vcrd names and does not
+    /// verify (ARCHITECTURE §10 [C4]), with 64 zero bytes where an ES256K signature
+    /// would be. vcrd rejects the algorithm by name and never reads the signature.
+    fn alg_es256k() -> Vec<u8> {
+        let (_, mut header, payload) = example_parts();
+        header["alg"] = json!("ES256K");
+        [b64_json(&header), b64_json(&payload), b64(&[0; 64])]
+            .join(".")
+            .into_bytes()
+    }
+
+    /// secp256k1's generator G, compressed (SEC 2 v2.0 §2.4.1): a point on the curve, and
+    /// no one's key in particular.
+    const SECP256K1_G: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
+        0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,
+        0xf8, 0x17, 0x98,
+    ];
+
+    /// An issuer whose `did:key` holds a secp256k1 key (`secp256k1-pub`, 0xe7), declaring
+    /// ES256K as such a credential would: vcrd names both, and can use neither
+    /// (ARCHITECTURE §10 [C4]). The signature, 64 zero bytes, is never read.
+    fn did_key_secp256k1() -> Vec<u8> {
+        let issuer = did_key_of_codec(0xe7, &SECP256K1_G);
+        let (mut header, payload) = credential_parts(&issuer);
+        header["alg"] = json!("ES256K");
+        [b64_json(&header), b64_json(&payload), b64(&[0; 64])]
+            .join(".")
+            .into_bytes()
     }
 
     /// A committed fixture's issuer key, decoded from its `did:key`, with its signing
@@ -187,6 +361,10 @@ mod generate {
 
     fn b64(bytes: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    pub fn b64_decode(text: &str) -> Vec<u8> {
+        URL_SAFE_NO_PAD.decode(text).unwrap()
     }
 
     fn b64_json(value: &Value) -> String {

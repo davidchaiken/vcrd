@@ -20,10 +20,11 @@ pub const HTTPS_ISSUER: &str = "https://issuer.example";
 
 /// The committed examples of key sets in fixtures/, by name: each a credential,
 /// `NAME.jwt`, and the key set to verify it with, `NAME.jwks.json`.
-pub const KEY_SET_EXAMPLES: [&str; 3] = [
+pub const KEY_SET_EXAMPLES: [&str; 4] = [
     "caller-key-unlike-issuer",
     "key-set-kid",
     "key-set-kid-not-header-kid",
+    "different-keys-correct",
 ];
 
 /// The credential and key set of a committed example, by name.
@@ -32,6 +33,7 @@ pub fn key_set_example(name: &str) -> (Vec<u8>, Vec<u8>) {
         "caller-key-unlike-issuer" => caller_key_unlike_issuer(),
         "key-set-kid" => key_set_kid(),
         "key-set-kid-not-header-kid" => key_set_kid_not_header_kid(),
+        "different-keys-correct" => different_keys_correct(),
         other => panic!("no key set example named {other}"),
     }
 }
@@ -126,6 +128,50 @@ fn key_set_kid_not_header_kid() -> (Vec<u8>, Vec<u8>) {
     let mut member = jwk(&signer);
     member["kid"] = json!(thumbprint(&signer));
     (credential, key_set(&[member]))
+}
+
+/// An `https:` issuer, an ES256 signature, and a key set of two members without `kid`,
+/// holding two different P-256 keys that both verify it: the signer's, and the key ECDSA
+/// public-key recovery gives from the signature for the point −R, whose x is R's (SEC 1
+/// v2.0 §4.1.6). That key depends on the signature, which covers the header and payload,
+/// so it can only come from outside the credential. Both members are eligible, and two
+/// different keys with correct proofs prevent success, whatever the opt-ins
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-24 and 2026-11-30).
+fn different_keys_correct() -> (Vec<u8>, Vec<u8>) {
+    use p256::ecdsa::{RecoveryId, SigningKey, VerifyingKey};
+    let seed = Sha256::digest(b"vcrd fixture: two different keys, one ES256 signature");
+    let signer = SigningKey::from_slice(&seed).unwrap();
+    let mut header = header();
+    header["alg"] = json!("ES256");
+    // With `iss`, and no `kid`, as the table's inputs for an `https:` issuer have them
+    // (VC-JOSE-COSE §4.2).
+    let mut payload = payload(HTTPS_ISSUER);
+    payload["iss"] = json!(HTTPS_ISSUER);
+    let signing_input = format!(
+        "{}.{}",
+        b64(&serde_json::to_vec(&header).unwrap()),
+        b64(&serde_json::to_vec(&payload).unwrap())
+    );
+    let (signature, recovery) = signer.sign_recoverable(signing_input.as_bytes());
+    let other_r = RecoveryId::new(!recovery.is_y_odd(), recovery.is_x_reduced());
+    let twin =
+        VerifyingKey::recover_from_msg(signing_input.as_bytes(), &signature, other_r).unwrap();
+    assert_ne!(
+        &twin,
+        signer.verifying_key(),
+        "recovery gave the signer's key"
+    );
+    let credential = format!("{signing_input}.{}", b64(&signature.to_bytes())).into_bytes();
+    let ec_jwk = |key: &VerifyingKey| {
+        let point = key.to_sec1_point(false);
+        let coordinates = &point.as_bytes()[1..];
+        let (x, y) = coordinates.split_at(coordinates.len() / 2);
+        json!({"kty": "EC", "crv": "P-256", "x": b64(x), "y": b64(y)})
+    };
+    (
+        credential,
+        key_set(&[ec_jwk(signer.verifying_key()), ec_jwk(&twin)]),
+    )
 }
 
 /// A signing key from a seed derived from a label, as vcrd-core's generator derives

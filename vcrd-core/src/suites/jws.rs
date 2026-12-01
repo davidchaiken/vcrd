@@ -1,8 +1,9 @@
 //! The JWS proof suite (RFC 7515): checks the declared algorithm, binds it to the key
 //! type, and calls the primitive (ARCHITECTURE §5, §8).
 //!
-//! Its algorithm table has one row in milestone 1, EdDSA over Ed25519, under two names:
-//! `Ed25519` (RFC 9864 §2.2) and `EdDSA` with an Ed25519 key (RFC 8037 §3.1).
+//! It verifies EdDSA over Ed25519, under two names: `Ed25519` (RFC 9864 §2.2) and `EdDSA`
+//! with an Ed25519 key (RFC 8037 §3.1); and ECDSA as ES256, ES384 and ES512, over P-256,
+//! P-384 and P-521 (RFC 7518 §3.4).
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
@@ -21,6 +22,15 @@ pub struct Jws;
 
 const ED25519: &str = "Ed25519";
 const EDDSA: &str = "EdDSA";
+const ES256: &str = "ES256";
+const ES384: &str = "ES384";
+const ES512: &str = "ES512";
+
+/// The octet length of each of R and S in an ECDSA JWS Signature, the length of the
+/// curve's order (RFC 7518 §3.4): 32 for ES256, 48 for ES384 and 66 for ES512.
+const ES256_SCALAR: usize = 32;
+const ES384_SCALAR: usize = 48;
+const ES512_SCALAR: usize = 66;
 
 /// The JWS extensions the suite implements, which `crit` may list (RFC 7515
 /// §4.1.11). None yet.
@@ -55,7 +65,7 @@ impl ProofSuite for Jws {
     }
 
     fn algorithms(&self) -> &'static [&'static str] {
-        &[ED25519, EDDSA]
+        &[ED25519, EDDSA, ES256, ES384, ES512]
     }
 
     fn takes_key(&self, algorithm: &str, key: KeyType<'_>) -> bool {
@@ -149,8 +159,10 @@ impl ProofSuite for Jws {
             }
         };
         if algorithm == EDDSA {
-            // RFC 9864 replaces it with the name of the key's curve.
-            let replacement = key.map(|PublicKey::Ed25519(_)| ED25519);
+            // RFC 9864 replaces it with the name of the key's curve, for a key EdDSA takes.
+            let replacement = key
+                .is_some_and(|key| matches!(key, PublicKey::Ed25519(_)))
+                .then_some(ED25519);
             findings.push(Finding::new(
                 Phase::Verify,
                 Attribution::Input,
@@ -161,10 +173,56 @@ impl ProofSuite for Jws {
                 },
             ));
         }
-        let (outcome, signature_findings) = eddsa(algorithm, signing_input, signature, *key);
+        // The algorithm is bound to the key type (ARCHITECTURE §8): each pair the suite
+        // verifies has its arm, and any other key is one the algorithm does not take.
+        let (outcome, signature_findings) = match (algorithm, key) {
+            // Key resolution has already reported why there is no key.
+            (_, None) => (ProofOutcome::NotAttempted, Vec::new()),
+            (ED25519 | EDDSA, Some(PublicKey::Ed25519(key))) => {
+                eddsa(algorithm, signing_input, signature, key)
+            }
+            (ES256, Some(PublicKey::P256(key))) => ecdsa(ES256, ES256_SCALAR, signature, || {
+                use p256::ecdsa::signature::Verifier as _;
+                match p256::ecdsa::Signature::from_slice(signature) {
+                    Err(_) => Ecdsa::OutOfRange,
+                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                }
+            }),
+            (ES384, Some(PublicKey::P384(key))) => ecdsa(ES384, ES384_SCALAR, signature, || {
+                use p384::ecdsa::signature::Verifier as _;
+                match p384::ecdsa::Signature::from_slice(signature) {
+                    Err(_) => Ecdsa::OutOfRange,
+                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                }
+            }),
+            (ES512, Some(PublicKey::P521(key))) => ecdsa(ES512, ES512_SCALAR, signature, || {
+                use p521::ecdsa::signature::Verifier as _;
+                match p521::ecdsa::Signature::from_slice(signature) {
+                    Err(_) => Ecdsa::OutOfRange,
+                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                }
+            }),
+            (algorithm, Some(key)) => not_attempted(
+                Attribution::Input,
+                FindingDetail::KeyTypeMismatch {
+                    algorithm,
+                    key_type: key.key_type(),
+                    expected: key_types(algorithm),
+                },
+            ),
+        };
         findings.extend(signature_findings);
         (outcome, findings)
     }
+}
+
+/// The key types `algorithm`'s definition names, from [`KEY_TYPES`].
+fn key_types(algorithm: &str) -> Vec<KeyType<'static>> {
+    KEY_TYPES
+        .iter()
+        .filter(|(a, _, _)| *a == algorithm)
+        .map(|&(_, kty, crv)| KeyType { kty, crv })
+        .collect()
 }
 
 /// Whether the caller's allowlist allows the declared algorithm. `EdDSA` and `Ed25519` are
@@ -173,7 +231,7 @@ impl ProofSuite for Jws {
 /// curve vcrd verifies EdDSA with (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
 fn allows(allowlist: &AlgorithmAllowlist, declared: &str, key: Option<&PublicKey>) -> bool {
     let eddsa = |name: &str| name == ED25519 || name == EDDSA;
-    let ed25519_key = key.is_none_or(|PublicKey::Ed25519(_)| true);
+    let ed25519_key = key.is_none_or(|key| matches!(key, PublicKey::Ed25519(_)));
     let names = allowlist.names();
     names.contains(&declared)
         || (ed25519_key && eddsa(declared) && names.iter().any(|&name| eddsa(name)))
@@ -193,19 +251,61 @@ fn failed(detail: FindingDetail) -> (ProofOutcome, Vec<Finding>) {
     )
 }
 
+/// What the ECDSA primitive found of a signature of the right length.
+enum Ecdsa {
+    Correct,
+    /// r or s is 0, or not less than the group order n, which FIPS 186-5 §6.4.2 step 1
+    /// rejects.
+    OutOfRange,
+    Incorrect,
+}
+
+impl<E> From<Result<(), E>> for Ecdsa {
+    fn from(verified: Result<(), E>) -> Self {
+        match verified {
+            Ok(()) => Ecdsa::Correct,
+            Err(_) => Ecdsa::Incorrect,
+        }
+    }
+}
+
+/// ES256, ES384 and ES512 (RFC 7518 §3.4): the JWS Signature is R || S, each
+/// `scalar_length` octets, which `verify` checks with the curve's own SHA-2 hash. An s
+/// above n/2 is accepted, as FIPS 186-5 accepts it: anyone can turn (r, s) into
+/// (r, n − s), so the form says nothing the other does not (DEVELOPMENT-PLAN.md,
+/// milestone 2, decided 2026-11-29). The findings name the algorithm as declared.
+fn ecdsa(
+    algorithm: &'static str,
+    scalar_length: usize,
+    signature: &[u8],
+    verify: impl FnOnce() -> Ecdsa,
+) -> (ProofOutcome, Vec<Finding>) {
+    let expected = 2 * scalar_length;
+    if signature.len() != expected {
+        return not_attempted(
+            Attribution::Input,
+            FindingDetail::SignatureLength {
+                algorithm,
+                expected,
+                found: signature.len(),
+            },
+        );
+    }
+    match verify() {
+        Ecdsa::Correct => (ProofOutcome::Correct { disclosed: None }, Vec::new()),
+        Ecdsa::OutOfRange => failed(FindingDetail::SignatureScalarOutOfRange { algorithm }),
+        Ecdsa::Incorrect => failed(FindingDetail::SignatureInvalid { algorithm }),
+    }
+}
+
 /// EdDSA over Ed25519, which `algorithm` names: `Ed25519` or `EdDSA`. The findings
 /// name it as the credential declared it.
 fn eddsa(
     algorithm: &'static str,
     signing_input: &[u8],
     signature: &[u8],
-    key: Option<&PublicKey>,
+    key: &ed25519_dalek::VerifyingKey,
 ) -> (ProofOutcome, Vec<Finding>) {
-    let key = match key {
-        // Key resolution has already reported why there is no key.
-        None => return (ProofOutcome::NotAttempted, Vec::new()),
-        Some(PublicKey::Ed25519(key)) => key,
-    };
     let Ok(bytes) = <&[u8; 64]>::try_from(signature) else {
         return not_attempted(
             Attribution::Input,
@@ -414,7 +514,7 @@ mod tests {
 
     #[test]
     fn names_an_unsupported_algorithm_and_what_is_supported() {
-        let (outcome, findings) = verify(Some("ES256"), SIGNING_INPUT.as_bytes());
+        let (outcome, findings) = verify(Some("ES256K"), SIGNING_INPUT.as_bytes());
         assert!(matches!(outcome, ProofOutcome::NotAttempted));
         assert_eq!(findings[0].attribution, Attribution::Vcrd);
         let FindingDetail::AlgorithmUnsupported {
@@ -426,7 +526,10 @@ mod tests {
         };
         assert_eq!(
             (declared.as_str(), supported.as_slice()),
-            ("ES256", &["Ed25519", "EdDSA"][..])
+            (
+                "ES256K",
+                &["Ed25519", "EdDSA", "ES256", "ES384", "ES512"][..]
+            )
         );
     }
 
@@ -503,10 +606,12 @@ mod tests {
     /// algorithm the suite does not implement is unsupported, and one the caller's list
     /// does not allow is not allowed, after it; either means no proof. `EdDSA` and
     /// `Ed25519` are one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864 §2.2), and
-    /// for no key, taken as Ed25519's. Otherwise A.5's signature verifies under either
-    /// name. Checked for every registered name and one that is not, against no list, each
-    /// name alone, the supported set and every name that may be allowed, with A.5's key
-    /// and with none.
+    /// for no key, taken as Ed25519's. The test's key is A.5's Ed25519 key. An algorithm
+    /// that vcrd implements and the list allows, but that does not take an Ed25519 key,
+    /// such as ES256, is `verify.key_type_mismatch` (decided 2026-11-29). Otherwise A.5's
+    /// signature verifies under either name. Checked for every registered name and one
+    /// that is not, against no list, each name alone, the supported set and every name
+    /// that may be allowed, with A.5's key and with none.
     #[test]
     fn checks_support_and_the_allowlist_independently() {
         let allowable: Vec<&str> = crate::JWS_ALGORITHMS
@@ -545,6 +650,13 @@ mod tests {
                         if !allowed {
                             expected.push(("verify.algorithm_not_allowed", Attribution::Policy));
                         }
+                        let ed25519 = KeyType {
+                            kty: "OKP",
+                            crv: Some("Ed25519"),
+                        };
+                        if expected.is_empty() && with_key && !Jws.takes_key(declared, ed25519) {
+                            expected.push(("verify.key_type_mismatch", Attribution::Input));
+                        }
                     }
                     let case = format!("{declared} {list:?} key {with_key}");
                     let (outcome, findings) = verify_allowed(declared, list.as_ref(), with_key);
@@ -568,6 +680,563 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, and a key on each EC
+    /// curve from a fixed scalar.
+    fn every_key_type() -> Vec<PublicKey> {
+        let ed25519: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
+        let mut p521 = [1; 66];
+        p521[0] = 0;
+        vec![
+            PublicKey::Ed25519(VerifyingKey::from_bytes(&ed25519).unwrap()),
+            PublicKey::P256(
+                *p256::ecdsa::SigningKey::from_slice(&[1; 32])
+                    .unwrap()
+                    .verifying_key(),
+            ),
+            PublicKey::P384(
+                *p384::ecdsa::SigningKey::from_slice(&[1; 48])
+                    .unwrap()
+                    .verifying_key(),
+            ),
+            PublicKey::P521(
+                *p521::ecdsa::SigningKey::from_slice(&p521)
+                    .unwrap()
+                    .verifying_key(),
+            ),
+        ]
+    }
+
+    /// RFC 8037 A.5's signing input and signature under `algorithm`, with `key`.
+    fn verify_with(
+        algorithm: &str,
+        key: &PublicKey,
+        ctx: &Context,
+    ) -> (ProofOutcome, Vec<Finding>) {
+        let signature = URL_SAFE_NO_PAD.decode(SIGNATURE).unwrap();
+        verify_bytes(algorithm, SIGNING_INPUT.as_bytes(), &signature, key, ctx)
+    }
+
+    /// `signature` over `signing_input` under `algorithm`, with `key`.
+    fn verify_bytes(
+        algorithm: &str,
+        signing_input: &[u8],
+        signature: &[u8],
+        key: &PublicKey,
+        ctx: &Context,
+    ) -> (ProofOutcome, Vec<Finding>) {
+        let algorithm = DeclaredAlgorithm::Name(algorithm.to_owned());
+        let input = ProofInput::Jws {
+            algorithm: Some(&algorithm),
+            signing_input,
+            signature,
+            critical: &[],
+            key: Some(key),
+        };
+        Jws.verify(&input, ctx)
+    }
+
+    fn no_policy() -> Context {
+        Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH)).build()
+    }
+
+    /// The error findings' codes, in order.
+    fn error_codes(findings: &[Finding]) -> Vec<&'static str> {
+        findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .map(|f| f.code)
+            .collect()
+    }
+
+    /// Big-endian octets of a hexadecimal integer, left-padded with zeros to `length`.
+    fn be_octets(hex: &str, length: usize) -> Vec<u8> {
+        let mut octets = vec![0; length];
+        for (i, digit) in hex.chars().rev().enumerate() {
+            let digit = u8::try_from(digit.to_digit(16).unwrap()).unwrap();
+            octets[length - 1 - i / 2] |= digit << (4 * (i % 2));
+        }
+        octets
+    }
+
+    /// An ECDSA key from its affine coordinates, `Ux` and `Uy`, as SEC 1 v2.0 §2.3.3's
+    /// uncompressed point.
+    fn ecdsa_key(algorithm: &str, ux: &[u8], uy: &[u8]) -> PublicKey {
+        let sec1 = [&[0x04][..], ux, uy].concat();
+        match algorithm {
+            ES256 => PublicKey::P256(p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).unwrap()),
+            ES384 => PublicKey::P384(p384::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).unwrap()),
+            ES512 => PublicKey::P521(p521::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).unwrap()),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// R || S, signed by the private key `d` over `message` with the crates' signing,
+    /// which the fixture generator uses (vcrd-core/tests/fixtures.rs), and the public key.
+    fn ecdsa_sign(algorithm: &str, d: &[u8], message: &[u8]) -> (Vec<u8>, PublicKey) {
+        use p256::ecdsa::signature::Signer as _;
+        match algorithm {
+            ES256 => {
+                let key = p256::ecdsa::SigningKey::from_slice(d).unwrap();
+                let signature: p256::ecdsa::Signature = key.sign(message);
+                (
+                    signature.to_bytes().to_vec(),
+                    PublicKey::P256(*key.verifying_key()),
+                )
+            }
+            ES384 => {
+                let key = p384::ecdsa::SigningKey::from_slice(d).unwrap();
+                let signature: p384::ecdsa::Signature = key.sign(message);
+                (
+                    signature.to_bytes().to_vec(),
+                    PublicKey::P384(*key.verifying_key()),
+                )
+            }
+            ES512 => {
+                let key = p521::ecdsa::SigningKey::from_slice(d).unwrap();
+                let signature: p521::ecdsa::Signature = key.sign(message);
+                (
+                    signature.to_bytes().to_vec(),
+                    PublicKey::P521(*key.verifying_key()),
+                )
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// The group order n, big-endian, derived from the curve's scalar field: n − 1 is −1,
+    /// and n is odd, so adding 1 to n − 1's last octet does not carry.
+    fn order(algorithm: &str) -> Vec<u8> {
+        use p256::elliptic_curve::ff::PrimeField as _;
+        let mut n = match algorithm {
+            ES256 => (-p256::Scalar::ONE).to_repr().to_vec(),
+            ES384 => (-p384::Scalar::ONE).to_repr().to_vec(),
+            ES512 => (-p521::Scalar::ONE).to_repr().to_vec(),
+            other => panic!("{other}"),
+        };
+        *n.last_mut().unwrap() += 1;
+        n
+    }
+
+    /// a − b, big-endian, for a ≥ b of one length.
+    fn minus(a: &[u8], b: &[u8]) -> Vec<u8> {
+        let mut difference = vec![0; a.len()];
+        let mut borrow = 0;
+        for i in (0..a.len()).rev() {
+            let d = i16::from(a[i]) - i16::from(b[i]) - borrow;
+            borrow = i16::from(d < 0);
+            difference[i] = u8::try_from(d + 256 * borrow).unwrap();
+        }
+        difference
+    }
+
+    /// The ECDSA algorithms, each with the octet length of R and of S.
+    const ECDSA_ALGORITHMS: [(&str, usize); 3] = [
+        (ES256, ES256_SCALAR),
+        (ES384, ES384_SCALAR),
+        (ES512, ES512_SCALAR),
+    ];
+
+    /// A message, and the r and s of its signature, in hexadecimal.
+    type Rfc6979Signature = (&'static str, &'static str, &'static str);
+
+    /// An algorithm, and its curve's private key x and public key (Ux, Uy), in
+    /// hexadecimal, with the signatures of two messages.
+    type Rfc6979Curve = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        [Rfc6979Signature; 2],
+    );
+
+    /// RFC 6979 A.2.5–A.2.7: each curve's private key x, public key (Ux, Uy), and the
+    /// (r, s) of "sample" and "test", with the SHA-2 hash RFC 7518 §3.4 pairs with it.
+    const RFC6979: [Rfc6979Curve; 3] = [
+        (
+            ES256,
+            "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
+            "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6",
+            "7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299",
+            [
+                (
+                    "sample",
+                    "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716",
+                    "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8",
+                ),
+                (
+                    "test",
+                    "F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367",
+                    "019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083",
+                ),
+            ],
+        ),
+        (
+            ES384,
+            "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5",
+            "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13",
+            "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720",
+            [
+                (
+                    "sample",
+                    "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46",
+                    "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8",
+                ),
+                (
+                    "test",
+                    "8203B63D3C853E8D77227FB377BCF7B7B772E97892A80F36AB775D509D7A5FEB0542A7F0812998DA8F1DD3CA3CF023DB",
+                    "DDD0760448D42D8A43AF45AF836FCE4DE8BE06B485E9B61B827C2F13173923E06A739F040649A667BF3B828246BAA5A5",
+                ),
+            ],
+        ),
+        (
+            ES512,
+            "0FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0018FEE8C86E1B68C7E75CAA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83538",
+            "1894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4",
+            "0493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5",
+            [
+                (
+                    "sample",
+                    "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA",
+                    "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF282623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A",
+                ),
+                (
+                    "test",
+                    "13E99020ABF5CEE7525D16B69B229652AB6BDF2AFFCAEF38773B4B7D08725F10CDB93482FDCC54EDCEE91ECA4166B2A7C6265EF0CE2BD7051B7CEF945BABD47EE6D",
+                    "1FBD0013C674AA79CB39849527916CE301C66EA7CE8B80682786AD60F98F7E78A19CA69EFF5C57400E3B3A0AD66CE0978214D13BAF4E9AC60752F7B155E2DE4DCE3",
+                ),
+            ],
+        ),
+    ];
+
+    /// RFC 6979 A.2.5–A.2.7: each signature verifies under its curve's key with the hash
+    /// RFC 7518 §3.4 pairs with the curve, and not under the other message. P-256's
+    /// "sample" s is above n/2, so the high form verifies too. The private key signs each
+    /// message to the RFC's (r, s), which RFC 6979's deterministic k gives: the crates'
+    /// signing, which the fixture generator uses, is RFC 6979's (ARCHITECTURE §10 [C1]).
+    #[test]
+    fn rfc6979_known_answers() {
+        for (algorithm, x, ux, uy, vectors) in RFC6979 {
+            let length = ECDSA_ALGORITHMS
+                .iter()
+                .find(|(a, _)| *a == algorithm)
+                .unwrap()
+                .1;
+            let key = ecdsa_key(algorithm, &be_octets(ux, length), &be_octets(uy, length));
+            for (i, (message, r, s)) in vectors.iter().enumerate() {
+                let case = format!("{algorithm} {message}");
+                let signature = [be_octets(r, length), be_octets(s, length)].concat();
+                let (outcome, findings) = verify_bytes(
+                    algorithm,
+                    message.as_bytes(),
+                    &signature,
+                    &key,
+                    &no_policy(),
+                );
+                assert!(
+                    matches!(outcome, ProofOutcome::Correct { .. }),
+                    "{case}: {findings:?}"
+                );
+                assert!(findings.is_empty(), "{case}: {findings:?}");
+                let other = vectors[1 - i].0;
+                let (_, findings) =
+                    verify_bytes(algorithm, other.as_bytes(), &signature, &key, &no_policy());
+                assert_eq!(
+                    error_codes(&findings),
+                    ["verify.signature_invalid"],
+                    "{case}"
+                );
+                let (signed, signer) =
+                    ecdsa_sign(algorithm, &be_octets(x, length), message.as_bytes());
+                assert_eq!(signer, key, "{case}");
+                assert_eq!(signed, signature, "{case}: the crate's signing");
+            }
+        }
+    }
+
+    /// RFC 7515 A.3 (ES256) and A.4 (ES512): each JWS verifies under its JWK's public key.
+    #[test]
+    fn rfc7515_known_answers() {
+        for (jwk, jws) in [
+            (
+                r#"{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#,
+                "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q",
+            ),
+            (
+                r#"{"kty":"EC","crv":"P-521","x":"AekpBQ8ST8a8VcfVOTNl353vSrDCLLJXmPk06wTjxrrjcBpXp5EOnYG_NjFZ6OvLFV1jSfS9tsz4qUxcWceqwQGk","y":"ADSmRA43Z1DSNx_RvcLI87cdL07l6jQyyBXMoxVg_l2Th-x3S1WDhjDly79ajL4Kkd0AZMaZmh9ubmf63e3kyMj2"}"#,
+                "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZA.AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZqwqT2SI-KGDKB34XO0aw_7XdtAG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8KpEHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn",
+            ),
+        ] {
+            let key = crate::keys::Jwk::parse(&crate::Json::parse(jwk.as_bytes()).unwrap())
+                .unwrap()
+                .key
+                .unwrap();
+            let (signing_input, signature) = jws.rsplit_once('.').unwrap();
+            let header = signing_input.split('.').next().unwrap();
+            let header: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+            let algorithm = header["alg"].as_str().unwrap();
+            let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+            let (outcome, findings) = verify_bytes(
+                algorithm,
+                signing_input.as_bytes(),
+                &signature,
+                &key,
+                &no_policy(),
+            );
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+        }
+    }
+
+    /// A key and its correct signature over A.5's signing input, for each ECDSA
+    /// algorithm, from a fixed private key.
+    fn ecdsa_cases() -> Vec<(&'static str, usize, PublicKey, Vec<u8>)> {
+        ECDSA_ALGORITHMS
+            .iter()
+            .map(|&(algorithm, length)| {
+                let mut d = vec![7; length];
+                d[0] = 0;
+                let (signature, key) = ecdsa_sign(algorithm, &d, SIGNING_INPUT.as_bytes());
+                (algorithm, length, key, signature)
+            })
+            .collect()
+    }
+
+    /// RFC 7518 §3.4 and FIPS 186-5 §6.4.2. R || S of any other length, another
+    /// algorithm's or a DER encoding, is `verify.signature_length`, with no proof. An r or s
+    /// of 0 or n is `verify.signature_scalar_out_of_range`. The form with n − s verifies as
+    /// the one with s does (decided 2026-11-29).
+    #[test]
+    fn checks_an_ecdsa_signatures_length_and_scalars() {
+        for (algorithm, length, key, signature) in ecdsa_cases() {
+            let check = |signature: &[u8]| {
+                verify_bytes(
+                    algorithm,
+                    SIGNING_INPUT.as_bytes(),
+                    signature,
+                    &key,
+                    &no_policy(),
+                )
+            };
+            let (outcome, findings) = check(&signature);
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+            let (r, s) = signature.split_at(length);
+            let n = order(algorithm);
+            let high = [r, &minus(&n, s)].concat();
+            let (outcome, findings) = check(&high);
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm} n − s: {findings:?}"
+            );
+            let zero = vec![0; length];
+            for (case, signature) in [
+                ("r = 0", [&zero[..], s].concat()),
+                ("s = 0", [r, &zero[..]].concat()),
+                ("r = n", [&n[..], s].concat()),
+                ("s = n", [r, &n[..]].concat()),
+            ] {
+                let (outcome, findings) = check(&signature);
+                assert!(
+                    matches!(outcome, ProofOutcome::Incorrect),
+                    "{algorithm} {case}"
+                );
+                assert_eq!(
+                    error_codes(&findings),
+                    ["verify.signature_scalar_out_of_range"],
+                    "{algorithm} {case}"
+                );
+            }
+            let der = match &key {
+                PublicKey::P256(_) => p256::ecdsa::Signature::from_slice(&signature)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes()
+                    .to_vec(),
+                PublicKey::P384(_) => p384::ecdsa::Signature::from_slice(&signature)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes()
+                    .to_vec(),
+                PublicKey::P521(_) => p521::ecdsa::Signature::from_slice(&signature)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes()
+                    .to_vec(),
+                PublicKey::Ed25519(_) => panic!("{algorithm}"),
+            };
+            let mut lengths: Vec<usize> = ECDSA_ALGORITHMS.iter().map(|(_, l)| 2 * l).collect();
+            lengths.extend([2 * length - 1, 2 * length + 1, 64 + 1]);
+            lengths.retain(|&l| l != 2 * length);
+            let mut wrong: Vec<Vec<u8>> = lengths.iter().map(|&l| vec![1; l]).collect();
+            wrong.push(der);
+            for signature in wrong {
+                let (outcome, findings) = check(&signature);
+                assert!(matches!(outcome, ProofOutcome::NotAttempted), "{algorithm}");
+                let [finding] = findings.as_slice() else {
+                    panic!("{algorithm}: {findings:?}")
+                };
+                assert!(
+                    matches!(
+                        finding.detail,
+                        FindingDetail::SignatureLength { algorithm: named, expected, found }
+                            if named == algorithm
+                                && expected == 2 * length
+                                && found == signature.len()
+                    ),
+                    "{algorithm}: {finding:?}"
+                );
+            }
+        }
+    }
+
+    /// Any one octet of the signing input or the signature changed makes the proof
+    /// incorrect: `verify.signature_scalar_out_of_range` where the change takes r or s out
+    /// of [1, n − 1] (FIPS 186-5 §6.4.2), `verify.signature_invalid` otherwise.
+    #[test]
+    fn rejects_an_ecdsa_signature_with_any_octet_changed() {
+        let in_range = |scalar: &[u8], n: &[u8]| scalar.iter().any(|&b| b != 0) && scalar < n;
+        for (algorithm, length, key, signature) in ecdsa_cases() {
+            let n = order(algorithm);
+            let input = SIGNING_INPUT.as_bytes();
+            let changed = |bytes: &[u8], i: usize| {
+                let mut bytes = bytes.to_vec();
+                bytes[i] ^= 1;
+                bytes
+            };
+            let mut cases: Vec<(Vec<u8>, Vec<u8>)> = (0..input.len())
+                .map(|i| (changed(input, i), signature.clone()))
+                .collect();
+            cases.extend((0..signature.len()).map(|i| (input.to_vec(), changed(&signature, i))));
+            for (i, (input, signature)) in cases.iter().enumerate() {
+                let (r, s) = signature.split_at(length);
+                let expected = if in_range(r, &n) && in_range(s, &n) {
+                    "verify.signature_invalid"
+                } else {
+                    "verify.signature_scalar_out_of_range"
+                };
+                let (outcome, findings) =
+                    verify_bytes(algorithm, input, signature, &key, &no_policy());
+                assert!(
+                    matches!(outcome, ProofOutcome::Incorrect),
+                    "{algorithm} {i}"
+                );
+                assert_eq!(error_codes(&findings), [expected], "{algorithm} {i}");
+            }
+        }
+    }
+
+    /// Each algorithm is bound to the key types its definition names (ARCHITECTURE §8;
+    /// DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29), stated once, for every
+    /// registered name but `none` against a key of every type vcrd decodes. An algorithm
+    /// the suite does not implement is unsupported, whatever the key. One it implements
+    /// that does not take the key's type is `verify.key_type_mismatch`, attributed to the
+    /// input, naming the key's type and only types the algorithm takes, with no proof. One
+    /// that takes it makes the proof, and A.5's signature verifies under the Ed25519 key.
+    /// `EdDSA`'s replacement names Ed25519 for an Ed25519 key alone.
+    #[test]
+    fn binds_each_algorithm_to_the_key_types_it_takes() {
+        let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH)).build();
+        let declared_names = crate::JWS_ALGORITHMS
+            .iter()
+            .copied()
+            .filter(|&name| name != "none");
+        for declared in declared_names {
+            for key in &every_key_type() {
+                let case = format!("{declared} {:?}", key.key_type());
+                let (outcome, findings) = verify_with(declared, key, &ctx);
+                let errors: Vec<_> = findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Error)
+                    .map(|f| (f.code, f.attribution))
+                    .collect();
+                if !Jws.algorithms().contains(&declared) {
+                    assert_eq!(
+                        errors,
+                        [("verify.algorithm_unsupported", Attribution::Vcrd)],
+                        "{case}"
+                    );
+                    continue;
+                }
+                let ed25519 = matches!(key, PublicKey::Ed25519(_));
+                for finding in &findings {
+                    if let FindingDetail::AlgorithmDeprecated { replacement, .. } = finding.detail {
+                        assert_eq!(replacement, ed25519.then_some(ED25519), "{case}");
+                    }
+                }
+                if Jws.takes_key(declared, key.key_type()) {
+                    assert!(
+                        errors
+                            .iter()
+                            .all(|(code, _)| *code != "verify.key_type_mismatch"),
+                        "{case}: {findings:?}"
+                    );
+                    if ed25519 {
+                        assert!(
+                            matches!(outcome, ProofOutcome::Correct { .. }),
+                            "{case}: {findings:?}"
+                        );
+                    }
+                    continue;
+                }
+                assert_eq!(
+                    errors,
+                    [("verify.key_type_mismatch", Attribution::Input)],
+                    "{case}"
+                );
+                assert!(matches!(outcome, ProofOutcome::NotAttempted), "{case}");
+                for finding in &findings {
+                    if let FindingDetail::KeyTypeMismatch {
+                        algorithm,
+                        key_type,
+                        expected,
+                    } = &finding.detail
+                    {
+                        assert_eq!(
+                            (*algorithm, *key_type),
+                            (declared, key.key_type()),
+                            "{case}"
+                        );
+                        assert!(!expected.is_empty(), "{case}");
+                        assert!(!expected.contains(key_type), "{case}");
+                        assert!(
+                            expected.iter().all(|&t| Jws.takes_key(declared, t)),
+                            "{case}: {expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `EdDSA` and `Ed25519` are one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864
+    /// §2.2), and only for one: with another key, a list naming one does not allow the
+    /// other (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
+    #[test]
+    fn the_alias_is_an_ed25519_keys_alone() {
+        for key in &every_key_type() {
+            for (declared, listed) in [(EDDSA, ED25519), (ED25519, EDDSA)] {
+                let ctx = Context::builder(FixedClock(OffsetDateTime::UNIX_EPOCH))
+                    .algorithms(AlgorithmAllowlist::new([listed]).unwrap())
+                    .build();
+                let (_, findings) = verify_with(declared, key, &ctx);
+                let not_allowed = findings
+                    .iter()
+                    .any(|f| f.code == "verify.algorithm_not_allowed");
+                assert_eq!(
+                    not_allowed,
+                    !matches!(key, PublicKey::Ed25519(_)),
+                    "{declared} listed {listed} {:?}",
+                    key.key_type()
+                );
             }
         }
     }

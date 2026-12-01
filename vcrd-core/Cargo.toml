@@ -13,8 +13,8 @@ publish.workspace = true
 default = ["vc-jose", "jws"]
 # VC-JOSE-COSE: a VCDM 2.0 credential secured as a compact JWS.
 vc-jose = []
-# The JWS proof suite: verifies a JWS signature. Its algorithm table has one
-# row, EdDSA over Ed25519, in milestone 1.
+# The JWS proof suite: verifies a JWS signature, EdDSA over Ed25519 and ES256,
+# ES384 and ES512 (ARCHITECTURE §8).
 jws = []
 # A system clock. Off by default, so that core reads the system clock only when
 # a frontend asks for it (ARCHITECTURE §2).
@@ -25,6 +25,9 @@ base64.workspace = true
 curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 bs58.workspace = true
+p256.workspace = true
+p384.workspace = true
+p521.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
