@@ -95,8 +95,9 @@ Milestone 2 added `p256`, `p384` and `p521` 0.14 (DEVELOPMENT-PLAN.md, milestone
 versions. They are built without default features, with `ecdsa` alone: no `std`, which
 brings `getrandom`, no `pem` and no `precomputed-tables`. `ecdsa` 0.17 gives a verifying
 key only with its `algorithm` feature, which brings signing too, so `rfc6979`, and with it
-`hmac` 0.13, are linked though vcrd never calls them. The three brought 17 crates to the
-lockfile, under MIT or Apache-2.0; `fiat-crypto`, which `p384` uses, was already there.
+`hmac` 0.13, are linked though vcrd never calls them. They added 19 crates to the
+lockfile, the three included, under MIT or Apache-2.0; `fiat-crypto`, which `p384` uses,
+was already there.
 `ctutils` and `cmov` come through `crypto-bigint`, `sec1`, and `digest`'s `mac` feature,
 which `hmac` turns on for the whole build. vcrd-cli's tests sign with `p256` too, as a
 dev-dependency, for the one key set example made by ECDSA public-key recovery
