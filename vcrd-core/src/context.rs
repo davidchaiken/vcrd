@@ -52,6 +52,9 @@ pub struct Limits {
     pub max_contained: usize,
     /// Size of the caller's key set, in bytes.
     pub max_key_set_bytes: usize,
+    /// Length of an RSA key's modulus, in bits, checked before the key is built: the
+    /// arithmetic of its proof grows with it (ARCHITECTURE §10 [Q4]).
+    pub max_rsa_modulus_bits: usize,
 }
 
 impl Default for Limits {
@@ -67,6 +70,8 @@ impl Default for Limits {
             // About 80 public RSA-4096 keys (DEVELOPMENT-PLAN.md, milestone 2, decided
             // 2026-11-18).
             max_key_set_bytes: 64 * 1024,
+            // DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-13 and 2026-12-01.
+            max_rsa_modulus_bits: 4096,
         }
     }
 }

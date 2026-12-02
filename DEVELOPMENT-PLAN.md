@@ -1000,7 +1000,11 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   met: `PrivateKey`, PSS signing and key generation (`crypto-primes`) are compiled whatever
   the features, and `pkcs1v15` brings PKCS #1 v1.5 signing too. Every dependency of `rsa`
   but `crypto-primes` is already in the lockfile, so two crates are added, `rsa` and
-  `crypto-primes`, counted in round (a).
+  `crypto-primes`. Counted in round (a): three lockfile entries, those two and `serdect`
+  0.4.3, which no build uses (`cargo tree --workspace --target all --all-features -i
+  serdect` prints nothing), as `testing_table` is not built; `cargo tree -d` finds no crate
+  in two versions; and `sha2`'s `zeroize` feature, which `rsa` turns on, reaches `digest`
+  and `block-buffer` for the whole build.
 - *[Q4]'s premise.* `rsa` 0.10's own bounds are 1024 to 8192 bits (`PublicKey::MIN_SIZE`
   and `MAX_SIZE`), where 0.9's maximum was 4096. vcrd passes its own range to
   `PublicKey::new_with_size_limits`, so neither bound applies: a key below 1024 bits
@@ -1022,7 +1026,9 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   otherwise, as `verify.weak_key` is. A key set member over it holds a value out of the
   supported range, which RFC 7517 §5 says to ignore: `verify.key_set_member_ignored`, with
   the modulus's size and the limit (decided 2026-11-18). No CLI flag, as for the other
-  limits; a core test raises it.
+  limits; a core test raises it. Found in round (a): a refused embedded key never decides,
+  so for a header `jwk` the finding is a warning; exit 5 comes through the key set, where
+  the member ignored leaves `verify.caller_key_not_found`, attributed to caller policy.
 - *Algorithms.* RS256, RS384 and RS512 with `rsa`'s `pkcs1v15::VerifyingKey`; PS256, PS384
   and PS512 with `pss::VerifyingKey::new`, whose salt length is the hash's (RFC 7518 §3.5),
   with MGF1 on the same hash; an arm of `Jws::verify`'s match for each. Before the crate is
@@ -1042,8 +1048,12 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   own and a table in `docs/debugging.md`. `alg-rs384.jwt`, `alg-rs512.jwt`,
   `alg-ps256.jwt`, `alg-ps384.jwt` and `alg-ps512.jwt` carry the key in the header `jwk`,
   with an `https:` issuer, as `embedded-jwk-https-issuer.jwt` does, and pass with
-  `--allow-embedded-key`. `weak-key-rsa.jwt` does too, correctly signed: with the opt-in,
-  the weak key decides and `verify.weak_key` is an error (exit 4). These come from
+  `--allow-embedded-key`. `weak-key-rsa.jwt` carries its key the same way, correctly
+  signed. A refused embedded key never decides, even with the opt-in (ARCHITECTURE §8,
+  rule 2), so `verify.weak_key` is a warning there, beside
+  `verify.issuer_method_unsupported` (exit 6). Corrected in round (a): the design said
+  the weak key decides, with exit 4. Only an issuer key can make `verify.weak_key` an
+  error, and an RSA issuer key would need `rsa-pub` decoded. These come from
   vcrd-core's generator, whose PSS signatures take a deterministic salt source, with
   `rand_core` as a dev-dependency (already in the lockfile).
 - *Tests,* with expectations from rules: RFC 7515 A.2 and RFC 7520 §4.1–4.2 as known

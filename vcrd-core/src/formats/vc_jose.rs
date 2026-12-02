@@ -60,7 +60,7 @@ pub struct JoseHeader {
 }
 
 impl JoseHeader {
-    fn new(parsed: Json) -> Self {
+    fn new(parsed: Json, limits: &Limits) -> Self {
         JoseHeader {
             alg: parsed.get("alg").map(|alg| match alg.as_str() {
                 Some(name) => DeclaredAlgorithm::Name(name.to_owned()),
@@ -71,7 +71,7 @@ impl JoseHeader {
             kid: string(parsed.get("kid")),
             typ: string(parsed.get("typ")),
             cty: string(parsed.get("cty")),
-            jwk: parsed.get("jwk").map(Jwk::parse),
+            jwk: parsed.get("jwk").map(|jwk| Jwk::parse(jwk, limits)),
             parsed,
         }
     }
@@ -637,7 +637,7 @@ fn parse_compact(bytes: &[u8], limits: &Limits, findings: &mut Vec<Finding>) -> 
     // the others hold (REQUIREMENTS §6, graduated results).
     let mut depth = None;
     let header = decode_object(header_b64, JwsSegment::Header, limits, &mut depth, findings)
-        .map(JoseHeader::new);
+        .map(|header| JoseHeader::new(header, limits));
     let payload = decode_object(
         payload_b64,
         JwsSegment::Payload,

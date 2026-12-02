@@ -217,8 +217,13 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** `problem`: `not_object`; `kty_missing`; `symmetric`, a `kty` of `oct`,
   which is a secret key; `{"member_missing": member}`, a member the key type requires; or
-  `key_invalid`, an Ed25519 `x` that is not 32 bytes of strict base64url, or not a point.
-- **Standard.** [RFC 7515] §4.1.3; [RFC 7517] §4; [RFC 7518] §6; [RFC 8037] §2.
+  `key_invalid`, members that do not decode to a key: an Ed25519 `x` that is not 32 bytes
+  of strict base64url, or not a point; an EC `x` or `y` that is not strict base64url of
+  its curve's coordinate length, or not a point on the curve; or an RSA `n` or `e` that is
+  not strict base64url in the fewest octets, a leading zero octet included, or values RFC
+  8017 does not allow: an even `n`, or an `e` that is even, below 3, or not less than `n`.
+- **Standard.** [RFC 7515] §4.1.3; [RFC 7517] §4; [RFC 7518] §2 and §6; [RFC 8037] §2;
+  [RFC 8017] §3.1.
 - **Remedy.** The issuer must fix the header. A `symmetric` key in a credential is
   exposed to every reader of it, and anything it protects can be forged.
 
@@ -943,13 +948,34 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `error`; a `warning` when the key does not decide,
   as when the caller's own key overrides the issuer key (`--allow-key-override`).
 - **Detail.** `key`: the key, named as `key_provenance.keys` names it, by its `kinds`,
-  `method`, `location` or `kid`, and `thumbprint`. `criterion`: the weak-key test it fails; for
-  Ed25519, `small_order`.
+  `method`, `location` or `kid`, and `thumbprint`. `criterion`: the weak-key test it fails;
+  for Ed25519, `small_order`; for RSA, `{"modulus_too_short": {"bits": b, "minimum":
+  2048}}`, with `b` the modulus's length in bits.
 - **Standard.** [REQUIREMENTS] §10, with the criteria in [ARCHITECTURE] §8. [RFC 8032]
   does not ask a verifier to check the key; vcrd checks it when the key is resolved, so
-  that the finding names it.
+  that the finding names it. [RFC 7518] §3.3 and §3.5: a key of 2048 bits or larger MUST
+  be used with RS256 to RS512 and PS256 to PS512.
 - **Remedy.** The signature establishes nothing: under a small-order Ed25519 key,
-  signatures that verify for almost any message can be made without a private key.
+  signatures that verify for almost any message can be made without a private key. An
+  RSA key shorter than 2048 bits is one the algorithm's definition forbids; the issuer
+  must sign with a longer key.
+
+### <a id="verify.key_too_large"></a>`verify.key_too_large`
+
+- **Meaning.** An RSA key's modulus is longer than the caller's limit, 4096 bits by
+  default, so vcrd does not build the key, and makes no proof with it: the work of a
+  proof grows with the modulus. The key is the header's `jwk`. A member of the caller's
+  key set over the limit is `verify.key_set_member_ignored`, with `modulus_too_large`.
+- **Attribution and severity.** `policy`; an `error` when the key decides, and a `warning`
+  otherwise. A refused embedded key never decides, so for a header `jwk` it is a warning.
+- **Detail.** `key`: the key, named as `key_provenance.keys` names it, with its
+  thumbprint. `bits`: the modulus's length in bits. `limit`: the limit, in bits.
+- **Standard.** None: a limit of vcrd's own, the caller's to raise ([ARCHITECTURE] §10
+  [Q4]; the decision of 2026-12-01, [DEVELOPMENT-PLAN.md], milestone 2). [RFC 7518] §3.3
+  sets a minimum and no maximum.
+- **Remedy.** A caller that expects keys this long can raise
+  `Limits::max_rsa_modulus_bits`; no flag changes it before milestone 3's configuration
+  file.
 
 ### <a id="verify.embedded_key_refused"></a>`verify.embedded_key_refused`
 
@@ -1048,7 +1074,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `{"parameter_invalid": name}`: `kid`, `alg` or `use` is not a string, or `key_ops`
     is not an array of strings;
   - `key_invalid`: the parameters do not decode to a key, such as an Ed25519 `x` that is
-    not a point.
+    not a point, or an RSA `n` with a leading zero octet;
+  - `{"modulus_too_large": {"bits": b, "limit": l}}`: an RSA modulus `b` bits long, over
+    the caller's limit `l`, 4096 bits by default, which vcrd does not build.
 - **Standard.** [RFC 7517] §5: an implementation should ignore a member whose `kty` it
   does not understand, that lacks required parameters, or whose values are out of range.
   §4 lets a parser reject a JWK whose parameter names repeat; §4.2–4.5 define `use`,
@@ -1096,7 +1124,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   findings. A weak key the credential names is `verify.weak_key`.
 - **Attribution and severity.** `policy`, `warning`: the key set is the caller's.
 - **Detail.** `index`: the member's position in `keys`, from 0. `kid`: its `kid`, when
-  that is a string. `criterion`: the weak-key test it fails; for Ed25519, `small_order`.
+  that is a string. `criterion`: the weak-key test it fails, as `verify.weak_key` names
+  it; for Ed25519, `small_order`.
 - **Standard.** [REQUIREMENTS] §10, with the criteria in [ARCHITECTURE] §8. The decision
   of 2026-11-29 ([DEVELOPMENT-PLAN.md], milestone 2).
 - **Remedy.** Remove the member: no proof under its key establishes anything.
@@ -1401,6 +1430,7 @@ give the names alone. Each entry gives:
 [RFC 7519]: https://www.rfc-editor.org/rfc/rfc7519
 [RFC 7638]: https://www.rfc-editor.org/rfc/rfc7638
 [RFC 7800]: https://www.rfc-editor.org/rfc/rfc7800
+[RFC 8017]: https://www.rfc-editor.org/rfc/rfc8017
 [RFC 8032]: https://www.rfc-editor.org/rfc/rfc8032
 [RFC 8037]: https://www.rfc-editor.org/rfc/rfc8037
 [RFC 8259]: https://www.rfc-editor.org/rfc/rfc8259

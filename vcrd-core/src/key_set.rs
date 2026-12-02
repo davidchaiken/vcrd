@@ -10,7 +10,7 @@ use crate::finding::{
     WeakKeyCriterion,
 };
 use crate::json::{self, Json};
-use crate::keys::{Jwk, PRIVATE_MEMBERS, PublicKey};
+use crate::keys::{Jwk, PRIVATE_MEMBERS, PublicKey, Unusable};
 use crate::redact::ClaimValue;
 use crate::registry::KeyType;
 use crate::report::Phase;
@@ -201,7 +201,7 @@ impl KeySet {
             ..KeySet::default()
         };
         for (index, item) in items.iter().enumerate() {
-            match member(index, item) {
+            match member(index, item, limits) {
                 Ok(member) => match member.weakness() {
                     Some(criterion) => set.weak.push(WeakMember {
                         index,
@@ -444,7 +444,7 @@ impl KeySetMember {
     /// every key source shares (ARCHITECTURE §8, "Weak keys").
     fn weakness(&self) -> Option<WeakKeyCriterion> {
         match &self.key {
-            MemberKey::Public(jwk) => jwk.key.as_ref().and_then(PublicKey::weakness),
+            MemberKey::Public(jwk) => jwk.key.as_ref().ok().and_then(PublicKey::weakness),
             MemberKey::Symmetric { .. } => None,
         }
     }
@@ -475,7 +475,7 @@ impl KeySetMember {
 
 /// One member of `keys`, or why RFC 7517 §5 says to ignore it. The member is a JWK,
 /// whose own JSON members RFC 7517 §4 calls parameters.
-fn member(index: usize, json: &Json) -> Result<KeySetMember, IgnoredMember> {
+fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, IgnoredMember> {
     let kid_text = json.get("kid").and_then(Json::as_str).map(str::to_owned);
     let ignored = |problem| IgnoredMember {
         index,
@@ -535,7 +535,7 @@ fn member(index: usize, json: &Json) -> Result<KeySetMember, IgnoredMember> {
             }
         }
     } else {
-        MemberKey::Public(Box::new(Jwk::parse(json).map_err(|problem| {
+        let jwk = Jwk::parse(json, limits).map_err(|problem| {
             ignored(match problem {
                 JwkProblem::NotObject => KeySetMemberProblem::NotObject,
                 JwkProblem::KtyMissing => KeySetMemberProblem::KtyMissing,
@@ -546,7 +546,16 @@ fn member(index: usize, json: &Json) -> Result<KeySetMember, IgnoredMember> {
                 // `oct` is read above, so `Jwk::parse` does not see it.
                 JwkProblem::Symmetric | JwkProblem::KeyInvalid => KeySetMemberProblem::KeyInvalid,
             })
-        })?))
+        })?;
+        // A value out of the supported range, which RFC 7517 §5 says to ignore
+        // (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01).
+        if let Err(Unusable::TooLarge { bits, limit }) = jwk.key {
+            return Err(ignored(KeySetMemberProblem::ModulusTooLarge {
+                bits,
+                limit,
+            }));
+        }
+        MemberKey::Public(Box::new(jwk))
     };
     // An `oct` key's `k` is the key itself, not a private parameter beside it.
     let private_parameters = PRIVATE_MEMBERS
@@ -627,6 +636,9 @@ impl fmt::Display for KeySetProblem {
                         format!("parameter {parameter} invalid")
                     }
                     KeySetMemberProblem::KeyInvalid => "not a key".to_owned(),
+                    KeySetMemberProblem::ModulusTooLarge { bits, limit } => {
+                        format!("an RSA modulus of {bits} bits, over the limit of {limit}")
+                    }
                 };
                 write!(
                     f,
@@ -666,7 +678,10 @@ impl fmt::Display for KeySetProblem {
                 criterion,
             } => {
                 let why = match criterion {
-                    WeakKeyCriterion::SmallOrder => "an Ed25519 key of small order",
+                    WeakKeyCriterion::SmallOrder => "an Ed25519 key of small order".to_owned(),
+                    WeakKeyCriterion::ModulusTooShort { bits, minimum } => {
+                        format!("an RSA modulus of {bits} bits, under {minimum}")
+                    }
                 };
                 write!(f, "{} holds a weak key ({why})", member(index, kid))
             }
@@ -863,7 +878,7 @@ mod tests {
         assert_eq!(member.key_use.as_deref(), Some("sig"));
         assert_eq!(member.key_ops, Some(vec!["verify".to_owned()]));
         assert!(member.private_parameters.is_empty());
-        assert!(matches!(&member.key, MemberKey::Public(jwk) if jwk.key.is_some()));
+        assert!(matches!(&member.key, MemberKey::Public(jwk) if jwk.key.is_ok()));
     }
 
     /// An `oct` member is kept, though vcrd cannot yet use it (DEVELOPMENT-PLAN.md,
@@ -934,6 +949,78 @@ mod tests {
             panic!("{strict:?}")
         };
         assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    /// An RSA member: one whose modulus is shorter than 2048 bits holds a weak key, as any
+    /// weak member does (RFC 7518 §3.3; ARCHITECTURE §10 [S1]); one whose modulus is longer
+    /// than `Limits::max_rsa_modulus_bits` holds a value out of the supported range, which
+    /// RFC 7517 §5 says to ignore (ARCHITECTURE §10 [Q4]; DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-01). Strict checks reject the set for either.
+    #[test]
+    fn an_rsa_member_too_short_is_weak_and_one_too_long_is_ignored() {
+        use crate::keys::test_rsa;
+        let limit = Limits::default().max_rsa_modulus_bits;
+        let member = |bits, kid| {
+            let jwk = test_rsa::jwk_of_length(bits);
+            format!(r#"{}, "kid": "{kid}"}}"#, jwk.trim_end_matches('}'))
+        };
+        let text = format!(
+            r#"{{"keys": [{}, {}, {}, {}]}}"#,
+            member(1024, "short"),
+            member(2048, "minimum"),
+            member(limit, "limit"),
+            member(limit + 1, "long"),
+        );
+        let set = parse(&text).unwrap();
+        let used: Vec<usize> = set.members.iter().map(|m| m.index).collect();
+        assert_eq!(used, [1, 2]);
+        assert_eq!(
+            set.weak,
+            [WeakMember {
+                index: 0,
+                kid: Some("short".to_owned()),
+                criterion: WeakKeyCriterion::ModulusTooShort {
+                    bits: 1024,
+                    minimum: 2048
+                },
+            }]
+        );
+        assert_eq!(
+            set.ignored,
+            [IgnoredMember {
+                index: 3,
+                kid: Some("long".to_owned()),
+                problem: KeySetMemberProblem::ModulusTooLarge {
+                    bits: limit + 1,
+                    limit
+                },
+            }]
+        );
+        let findings: Vec<_> = set
+            .findings()
+            .iter()
+            .map(|f| (f.code, f.attribution, f.severity))
+            .collect();
+        assert_eq!(
+            findings,
+            [
+                (
+                    "verify.key_set_weak_key",
+                    Attribution::Policy,
+                    Severity::Warning
+                ),
+                (
+                    "verify.key_set_member_ignored",
+                    Attribution::Policy,
+                    Severity::Warning
+                ),
+            ]
+        );
+        let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
+        let Err(KeySetError::Rejected { problems }) = strict else {
+            panic!("{strict:?}")
+        };
+        assert_eq!(problems.len(), 2, "{problems:?}");
     }
 
     /// The caller's secrets stay out of debug output, as the credential's claims do

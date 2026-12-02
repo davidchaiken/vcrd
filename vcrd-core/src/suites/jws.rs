@@ -684,8 +684,8 @@ mod tests {
         }
     }
 
-    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, and a key on each EC
-    /// curve from a fixed scalar.
+    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, a key on each EC curve
+    /// from a fixed scalar, and an RSA key with a 2048-bit modulus.
     fn every_key_type() -> Vec<PublicKey> {
         let ed25519: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
         let mut p521 = [1; 66];
@@ -706,6 +706,13 @@ mod tests {
                 *p521::ecdsa::SigningKey::from_slice(&p521)
                     .unwrap()
                     .verifying_key(),
+            ),
+            PublicKey::Rsa(
+                rsa::PublicKey::new(
+                    rsa::BoxedUint::from_be_slice_vartime(&crate::keys::test_rsa::modulus(2048)),
+                    rsa::BoxedUint::from(65_537u64),
+                )
+                .unwrap(),
             ),
         ]
     }
@@ -970,10 +977,13 @@ mod tests {
                 "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZA.AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZqwqT2SI-KGDKB34XO0aw_7XdtAG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8KpEHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn",
             ),
         ] {
-            let key = crate::keys::Jwk::parse(&crate::Json::parse(jwk.as_bytes()).unwrap())
-                .unwrap()
-                .key
-                .unwrap();
+            let key = crate::keys::Jwk::parse(
+                &crate::Json::parse(jwk.as_bytes()).unwrap(),
+                &crate::Limits::default(),
+            )
+            .unwrap()
+            .key
+            .unwrap();
             let (signing_input, signature) = jws.rsplit_once('.').unwrap();
             let header = signing_input.split('.').next().unwrap();
             let header: serde_json::Value =
@@ -1071,7 +1081,7 @@ mod tests {
                     .to_der()
                     .as_bytes()
                     .to_vec(),
-                PublicKey::Ed25519(_) => panic!("{algorithm}"),
+                PublicKey::Ed25519(_) | PublicKey::Rsa(_) => panic!("{algorithm}"),
             };
             let mut lengths: Vec<usize> = ECDSA_ALGORITHMS.iter().map(|(_, l)| 2 * l).collect();
             lengths.extend([2 * length - 1, 2 * length + 1, 64 + 1]);
