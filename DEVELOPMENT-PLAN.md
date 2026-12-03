@@ -1066,6 +1066,16 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   the binding; (b) the algorithms, the signatures' checks, the known answers, RSA in both
   generators, and the fixtures; (c) the records, citing `rsa` 0.10.0 by file and function,
   as slice 6 cited `elliptic-curve`.
+- *Found in round (b).* The fetch tool quotes rfc-editor.org 125 characters at a time, too
+  few for a key or a signature, so the maintainer downloaded RFC 7515, RFC 7520 and
+  RFC 9500, and the tests and generators hold their values as the RFCs print them, a line
+  to a string. All of them check out: RFC 7515 A.2 and RFC 7520 §4.1–4.2 verify; `rsa`
+  accepts RFC 7520 §3.4's and RFC 9500's private keys, whose primes' product must be
+  their modulus; and signing RFC 7520 §4.1's input gives Figure 12's signature exactly.
+  RFC 9500 prints testRSA1024's components in hexadecimal as well as PEM, so no PEM is
+  decoded. Through the binary, the RS384 to PS512 fixtures pass with
+  `--allow-embedded-key` and exit 6 without it, and `weak-key-rsa.jwt` exits 6 either
+  way, with `verify.weak_key` a warning, as corrected in round (a).
 
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
