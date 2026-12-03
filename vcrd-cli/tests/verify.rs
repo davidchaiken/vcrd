@@ -84,7 +84,10 @@ fn an_algorithm_vcrd_does_not_implement_is_rejected_by_name() {
             json!({
                 "type": "algorithm_unsupported",
                 "declared": declared,
-                "supported": ["Ed25519", "EdDSA", "ES256", "ES384", "ES512"],
+                "supported": [
+                    "Ed25519", "EdDSA", "ES256", "ES384", "ES512", "RS256", "RS384", "RS512",
+                    "PS256", "PS384", "PS512",
+                ],
             })
         );
         assert_eq!(out["proofs"][0]["outcome"], "not_attempted");
@@ -114,6 +117,67 @@ fn each_ecdsa_algorithm_verifies_with_a_key_on_its_curve() {
             (&json!("EC"), &json!(crv)),
             "{fixture}"
         );
+    }
+}
+
+/// RS384, RS512, PS256, PS384 and PS512 (RFC 7518 §3.3, §3.5), each with RFC 7520 §3.4's
+/// key in the header's `jwk` and an `https:` issuer, as `embedded-jwk-https-issuer.jwt`
+/// has it (ARCHITECTURE §8, rule 2): without the caller's opt-in the key is refused, with
+/// its proof correct; with it, the key decides, and the issuer key not obtained is the one
+/// finding. RS256 is a key set example (`vcrd-cli/tests/key_set_examples.rs`).
+#[test]
+fn each_rsa_algorithm_verifies_with_the_embedded_key_and_the_opt_in() {
+    for (fixture, algorithm) in [
+        ("alg-rs384.jwt", "RS384"),
+        ("alg-rs512.jwt", "RS512"),
+        ("alg-ps256.jwt", "PS256"),
+        ("alg-ps384.jwt", "PS384"),
+        ("alg-ps512.jwt", "PS512"),
+    ] {
+        let refused = verify_fixture(fixture, 6);
+        finding(&refused, "verify.embedded_key_refused", "policy", "error");
+        finding(
+            &refused,
+            "verify.non_deciding_key_proof_correct",
+            "input",
+            "warning",
+        );
+        let accepted = verify_fixture_with(fixture, &["--allow-embedded-key"], 0);
+        assert_eq!(
+            codes(&accepted),
+            ["verify.issuer_key_not_obtained"],
+            "{fixture}: {accepted}"
+        );
+        let proof = &accepted["proofs"][0];
+        assert_eq!(proof["algorithm"], algorithm, "{fixture}");
+        assert_eq!(proof["outcome"], "correct", "{fixture}");
+        let key = &proof["key_provenance"]["keys"][0];
+        assert_eq!(key["kinds"], json!(["credential_embedded"]), "{fixture}");
+        assert_eq!(key["jwk"]["kty"], "RSA", "{fixture}");
+    }
+}
+
+/// [S1]: an RSA key whose modulus is shorter than 2048 bits (RFC 7518 §3.3) is refused at
+/// resolution, with no proof, though its signature is correct (vcrd-core/tests/fixtures.rs).
+/// It is the header's `jwk`, and a refused embedded key never decides, even with the
+/// opt-in, so `verify.weak_key` is a warning, and vcrd's limit with the `https:` issuer is
+/// the error (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01).
+#[test]
+fn an_rsa_key_under_2048_bits_is_weak() {
+    for opt_in in [&[][..], &["--allow-embedded-key"]] {
+        let out = verify_fixture_with("weak-key-rsa.jwt", opt_in, 6);
+        let weak = finding(&out, "verify.weak_key", "input", "warning");
+        assert_eq!(
+            weak["detail"]["criterion"],
+            json!({"modulus_too_short": {"bits": 1024, "minimum": 2048}}),
+            "{opt_in:?}"
+        );
+        finding(&out, "verify.issuer_method_unsupported", "vcrd", "error");
+        let proof = &out["proofs"][0];
+        assert_eq!(proof["outcome"], "not_attempted", "{opt_in:?}");
+        let key = &proof["key_provenance"]["keys"][0];
+        assert_eq!(key["refused"], "weak_key", "{opt_in:?}");
+        assert_eq!(key["proof"], "not_attempted", "{opt_in:?}");
     }
 }
 

@@ -74,6 +74,18 @@
       "sourceLanguages": ["rust"]
     },
     {
+      "name": "vcrd: alg-rs256",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--bin=vcrd", "--package=vcrd-cli"],
+        "filter": { "name": "vcrd", "kind": "bin" }
+      },
+      "args": ["verify", "fixtures/alg-rs256.jwt", "--now", "2026-10-01T00:00:00Z", "--key-set", "fixtures/alg-rs256.jwks.json"],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    },
+    {
       "name": "vcrd: file in editor (current time)",
       "type": "lldb",
       "request": "launch",
@@ -101,6 +113,11 @@
         "fixtures/alg-es384.jwt",
         "fixtures/alg-es512.jwt",
         "fixtures/alg-none.jwt",
+        "fixtures/alg-ps256.jwt",
+        "fixtures/alg-ps384.jwt",
+        "fixtures/alg-ps512.jwt",
+        "fixtures/alg-rs384.jwt",
+        "fixtures/alg-rs512.jwt",
         "fixtures/aud.jwt",
         "fixtures/canary.jwt",
         "fixtures/crit-unsupported.jwt",
@@ -125,6 +142,7 @@
         "fixtures/tampered-claim.jwt",
         "fixtures/validity-reversed.jwt",
         "fixtures/vcdm-1.1-encoding.jwt",
+        "fixtures/weak-key-rsa.jwt",
         "fixtures/weak-key.jwt"
       ],
       "default": "examples/ed25519.jwt" }

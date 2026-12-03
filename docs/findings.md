@@ -739,8 +739,9 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Detail.** `algorithm`: as the header names it. `key_type`: the key's `kty` and `crv`.
   `expected`: each `kty` and `crv` the algorithm's definition names, whether or not vcrd
   implements it.
-- **Standard.** [RFC 7518] §3.4 binds each ECDSA algorithm to one curve, and §6 the key
-  types; [RFC 8037] §3.1 and [RFC 9864] §2.2 the EdDSA ones. [RFC 8725] §3.1 has each key
+- **Standard.** [RFC 7518] §3.3 and §3.5 bind RS256 to RS512 and PS256 to PS512 to an
+  RSA key, §3.4 each ECDSA algorithm to one curve, and §6 defines the key types;
+  [RFC 8037] §3.1 and [RFC 9864] §2.2 the EdDSA ones. [RFC 8725] §3.1 has each key
   used with exactly one algorithm. [ARCHITECTURE] §8.
 - **Remedy.** The credential's algorithm does not fit its key. Obtain the credential
   again from its issuer.
@@ -757,7 +758,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   JWS Signature R and S side by side, 64 bytes for ES256, 96 for ES384 and 132 for ES512,
   not the DER encoding (ASN.1's Distinguished Encoding Rules, ITU-T X.690) that X.509 and
   most libraries use: a sequence of two integers whose length varies, 70 to 72 bytes for
-  P-256.
+  P-256. For RS256 to RS512 and PS256 to PS512, [RFC 8017] §8.2.2 and §8.1.2, step 1: the
+  signature is as long as the key's modulus, 256 bytes for a 2048-bit key.
 - **Remedy.** Check that the third segment is the whole signature, that the algorithm is
   the one the issuer used, and, for ECDSA, that the signer did not write DER.
 
@@ -771,7 +773,10 @@ repository; neither has a dated copy, so each is linked where it is published no
   checks [S]B = R + [k]A', which §5.1.7 allows in place of the same equation multiplied
   by 8; a verifier that checks that one can accept a signature vcrd rejects (§8.8). For
   ECDSA, [RFC 7518] §3.4 with FIPS 186-5 §6.4.2, the hash SHA-256, SHA-384 or SHA-512 as
-  the algorithm names.
+  the algorithm names. For RSA, [RFC 7518] §3.3 with [RFC 8017] §8.2.2 (RSASSA-PKCS1-v1_5),
+  and §3.5 with [RFC 8017] §8.1.2 (RSASSA-PSS, with MGF1 on the same hash and a salt as
+  long as the hash's output). A PSS signature with a salt of another length is this
+  finding too.
 - **Remedy.** Any change to a segment invalidates the signature, re-encoding included.
   Compare `key_provenance` with the key the issuer says it signed with.
 
@@ -794,14 +799,17 @@ repository; neither has a dated copy, so each is linked where it is published no
   the signature is invalid. For Ed25519, S is not less than the group order L: signing
   never produces such an S, and a verifier that does not check the range accepts S + L
   wherever it accepts S, so it is usually a valid signature changed afterward. For ES256,
-  ES384 and ES512, r or s is 0, or not less than the group order n.
+  ES384 and ES512, r or s is 0, or not less than the group order n. For RS256 to RS512 and
+  PS256 to PS512, the signature, as an integer, is not less than the key's modulus.
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** `algorithm`: as the header names it.
 - **Standard.** For Ed25519, [RFC 8032] §5.1.7 step 1, and §8.4 on why the check matters.
   vcrd checks it itself, since `ed25519-dalek` skips it when another crate in the same
   build turns on its `legacy_compatibility` feature ([ARCHITECTURE] §8). For ECDSA,
   FIPS 186-5 §6.4.2 step 1. An s above n/2 is in range, and accepted: anyone can turn
-  (r, s) into (r, n − s), so the form says nothing the other does not.
+  (r, s) into (r, n − s), so the form says nothing the other does not. For RSA,
+  [RFC 8017] §5.2.2 step 1, "signature representative out of range". `rsa` checks it too,
+  with the error it gives every failure, so vcrd checks it first, to name it.
 - **Remedy.** Obtain the credential again from its issuer. Another verifier may accept
   this signature.
 

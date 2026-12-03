@@ -85,6 +85,24 @@ fn a_verifier_that_follows_the_key_accepts_the_curve_mismatch() {
     );
 }
 
+/// `weak-key-rsa.jwt`'s signature is a correct RS256 one by its 1024-bit key, which `rsa`'s
+/// own verification, with no minimum, accepts: its test exercises vcrd's minimum (RFC 7518
+/// §3.3), not a signature that fails for some other reason.
+#[test]
+fn a_verifier_without_a_minimum_accepts_the_short_rsa_key() {
+    let path = generate::repo_root().join("fixtures/weak-key-rsa.jwt");
+    let token = std::fs::read_to_string(path).unwrap();
+    let (signing_input, signature) = token.rsplit_once('.').unwrap();
+    let key = generate::test_rsa1024_key().to_public_key();
+    assert!(
+        key.pkcs1v15_verify::<sha2::Sha256>(
+            signing_input.as_bytes(),
+            &generate::b64_decode(signature)
+        )
+        .is_ok()
+    );
+}
+
 #[test]
 #[ignore = "rewrites the committed fixtures"]
 fn regenerate() {
@@ -166,7 +184,252 @@ mod generate {
             ("fixtures/key-curve-mismatch.jwt", key_curve_mismatch()),
             ("fixtures/alg-es256k.jwt", alg_es256k()),
             ("fixtures/did-key-secp256k1.jwt", did_key_secp256k1()),
+            ("fixtures/alg-rs384.jwt", alg_rsa("RS384")),
+            ("fixtures/alg-rs512.jwt", alg_rsa("RS512")),
+            ("fixtures/alg-ps256.jwt", alg_rsa("PS256")),
+            ("fixtures/alg-ps384.jwt", alg_rsa("PS384")),
+            ("fixtures/alg-ps512.jwt", alg_rsa("PS512")),
+            ("fixtures/weak-key-rsa.jwt", weak_key_rsa()),
         ]
+    }
+
+    /// RFC 7520 §3.4's RSA key, Figure 4: its modulus, private exponent and primes, as
+    /// the RFC prints them, a line to a string. Its exponent is 65537. vcrd-cli's
+    /// generator signs `fixtures/alg-rs256.jwt` with it too.
+    const RFC7520_N: &str = concat!(
+        "n4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8_KuKPEHLd4rHVTeT",
+        "-O-XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz_AJmSCpMaJMRBSFKrKb2wqV",
+        "wGU_NsYOYL-QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj-",
+        "oBHqFEHYpPe7Tpe-OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde",
+        "3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3-tVTU4fg_3L_vniUFAKwuC",
+        "LqKnS2BYwdq_mzSnbLY7h_qixoR7jig3__kRhuaxwUkRz5iaiQkqgc5g",
+        "HdrNP5zw",
+    );
+    const RFC7520_D: &str = concat!(
+        "bWUC9B-EFRIo8kpGfh0ZuyGPvMNKvYWNtB_ikiH9k20eT-O1q_I78e",
+        "iZkpXxXQ0UTEs2LsNRS-8uJbvQ-A1irkwMSMkK1J3XTGgdrhCku9gRld",
+        "Y7sNA_AKZGh-Q661_42rINLRCe8W-nZ34ui_qOfkLnK9QWDDqpaIsA-b",
+        "MwWWSDFu2MUBYwkHTMEzLYGqOe04noqeq1hExBTHBOBdkMXiuFhUq1BU",
+        "6l-DqEiWxqg82sXt2h-LMnT3046AOYJoRioz75tSUQfGCshWTBnP5uDj",
+        "d18kKhyv07lhfSJdrPdM5Plyl21hsFf4L_mHCuoFau7gdsPfHPxxjVOc",
+        "OpBrQzwQ",
+    );
+    const RFC7520_P: &str = concat!(
+        "3Slxg_DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex_fp7AZ_9nR",
+        "aO7HX_-SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr_WCsmG",
+        "peNqQnev1T7IyEsnh8UMt-n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8",
+        "bUq0k",
+    );
+    const RFC7520_Q: &str = concat!(
+        "uKE2dh-cTf6ERF4k4e_jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT",
+        "8bR_cu0Dm1MZwWmtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7an",
+        "V5UzhM1iZ7z4yMkuUwFWoBvyY898EXvRD-hdqRxHlSqAZ192zB3pVFJ0",
+        "s7pFc",
+    );
+
+    /// RFC 9500 §2.1's "testRSA1024" key: its modulus, private exponent and primes, as
+    /// the RFC prints them. Its exponent is 65537.
+    #[rustfmt::skip]
+    const TEST_RSA1024_N: [u8; 128] = [
+        0xB0, 0xD1, 0x83, 0x52, 0xA8, 0x8F, 0x53, 0xD5,
+        0x51, 0x6F, 0x46, 0xC2, 0x0E, 0x7A, 0x36, 0x7D,
+        0x7D, 0xE8, 0x8A, 0xCF, 0x54, 0xA0, 0x19, 0xF6,
+        0xDE, 0xF5, 0x7A, 0xB9, 0xB4, 0x4C, 0xED, 0xDB,
+        0x22, 0x42, 0xB1, 0xBC, 0xA0, 0xFB, 0x1B, 0x5C,
+        0xB8, 0x2B, 0x30, 0x36, 0x17, 0x6A, 0x63, 0x90,
+        0x35, 0x64, 0xDE, 0xC6, 0xEB, 0x41, 0xDB, 0x2F,
+        0x8F, 0xC7, 0x87, 0xF4, 0xE5, 0x2E, 0x11, 0x49,
+        0xE3, 0x33, 0x47, 0x57, 0x29, 0x73, 0xF6, 0x60,
+        0xC3, 0xC7, 0x7C, 0xA9, 0xE0, 0x82, 0x1C, 0x2B,
+        0x69, 0x5B, 0xE7, 0xAE, 0x9D, 0x7D, 0x30, 0xF4,
+        0x07, 0x91, 0x10, 0xF4, 0x8A, 0xAE, 0x6F, 0x8B,
+        0x70, 0x2D, 0x47, 0x4B, 0x29, 0x00, 0x81, 0x7F,
+        0x28, 0x66, 0x24, 0x9B, 0xEC, 0x12, 0xA2, 0xB1,
+        0x9B, 0x82, 0x78, 0x41, 0x68, 0x08, 0xF8, 0x1A,
+        0xE1, 0xFC, 0xF9, 0xB7, 0x77, 0x8A, 0x62, 0x3F,
+    ];
+    #[rustfmt::skip]
+    const TEST_RSA1024_D: [u8; 128] = [
+        0x48, 0x2E, 0x9F, 0x8F, 0xA4, 0xE4, 0x2D, 0xF3,
+        0x0D, 0x75, 0x81, 0xCB, 0x42, 0xA1, 0xBD, 0x90,
+        0xE9, 0x4F, 0x7F, 0x2B, 0x38, 0x7E, 0xCB, 0x5A,
+        0xAE, 0x96, 0x43, 0xED, 0x7F, 0x9F, 0x50, 0x12,
+        0x7F, 0x1F, 0xFE, 0xF2, 0xE4, 0x3C, 0xDE, 0x64,
+        0xB1, 0x82, 0x60, 0x02, 0x14, 0xF9, 0x07, 0x80,
+        0x1D, 0x6B, 0xFA, 0x4D, 0xF6, 0x48, 0x42, 0x34,
+        0x5E, 0x5B, 0xB4, 0x32, 0xD3, 0x44, 0x45, 0x25,
+        0xD8, 0x30, 0x16, 0x54, 0xC5, 0x44, 0x2B, 0x0A,
+        0x5E, 0x11, 0xB9, 0xC7, 0xE2, 0x01, 0xFA, 0x32,
+        0xF4, 0x1A, 0xBA, 0xF4, 0xF0, 0xA6, 0xE0, 0x3C,
+        0xF0, 0xE0, 0xCB, 0x82, 0x66, 0xC6, 0x2A, 0xD1,
+        0x1D, 0x95, 0x6D, 0x53, 0xC9, 0x46, 0x6E, 0x48,
+        0x99, 0x5F, 0xEA, 0x26, 0x0C, 0x85, 0x36, 0xF0,
+        0x41, 0xCB, 0x35, 0x62, 0xFA, 0xAC, 0x51, 0x1C,
+        0x4D, 0x66, 0xA8, 0xFE, 0xD1, 0x11, 0xB2, 0x91,
+    ];
+    #[rustfmt::skip]
+    const TEST_RSA1024_P: [u8; 64] = [
+        0xE9, 0xD8, 0x6E, 0x4D, 0xC3, 0x4A, 0x98, 0x5A,
+        0x7E, 0xC7, 0x5A, 0x6F, 0x54, 0xA7, 0x5C, 0xE4,
+        0x51, 0x39, 0xE4, 0x52, 0x40, 0xB3, 0x86, 0xAB,
+        0x71, 0x1D, 0xB7, 0x91, 0xBC, 0xD9, 0x87, 0x18,
+        0xA1, 0x3B, 0xAF, 0x21, 0x8C, 0x24, 0x49, 0x36,
+        0x46, 0x68, 0x07, 0x56, 0xCB, 0x50, 0xA6, 0xCB,
+        0xEE, 0x15, 0x8E, 0x25, 0x21, 0x44, 0x99, 0x12,
+        0x30, 0x1C, 0x0D, 0x41, 0x49, 0x11, 0x18, 0x45,
+    ];
+    #[rustfmt::skip]
+    const TEST_RSA1024_Q: [u8; 64] = [
+        0xC1, 0x91, 0xFA, 0x3B, 0x55, 0x0B, 0x39, 0x1A,
+        0x7C, 0xB0, 0x72, 0x83, 0x76, 0x27, 0x72, 0x95,
+        0xE6, 0x1C, 0x65, 0x4F, 0x0B, 0xEF, 0x2F, 0x58,
+        0xDC, 0xE5, 0xC9, 0x62, 0xA1, 0x0B, 0x7D, 0xD7,
+        0x5F, 0x06, 0x01, 0x54, 0x65, 0xE5, 0x50, 0x76,
+        0xE4, 0x66, 0x26, 0x3E, 0xEB, 0xCA, 0xED, 0x20,
+        0xD2, 0xEB, 0xAB, 0x39, 0x31, 0x3E, 0x8B, 0xC5,
+        0x67, 0x32, 0x0F, 0xE8, 0xB2, 0xDC, 0x62, 0xB3,
+    ];
+
+    /// A published RSA private key, which `rsa` checks: its primes' product is its
+    /// modulus.
+    fn rsa_private_key(n: &[u8], d: &[u8], p: &[u8], q: &[u8]) -> rsa::PrivateKey {
+        let uint = rsa::BoxedUint::from_be_slice_vartime;
+        rsa::PrivateKey::from_components(uint(n), uint(&[1, 0, 1]), uint(d), vec![uint(p), uint(q)])
+            .unwrap()
+    }
+
+    /// RFC 7520 §3.4's key.
+    pub fn rfc7520_key() -> rsa::PrivateKey {
+        rsa_private_key(
+            &b64_decode(RFC7520_N),
+            &b64_decode(RFC7520_D),
+            &b64_decode(RFC7520_P),
+            &b64_decode(RFC7520_Q),
+        )
+    }
+
+    /// RFC 9500's testRSA1024, a key whose modulus is shorter than RFC 7518 §3.3 allows.
+    pub fn test_rsa1024_key() -> rsa::PrivateKey {
+        rsa_private_key(
+            &TEST_RSA1024_N,
+            &TEST_RSA1024_D,
+            &TEST_RSA1024_P,
+            &TEST_RSA1024_Q,
+        )
+    }
+
+    /// An RSA public key as a JWK (RFC 7518 §6.3.1): `n` and `e` in the fewest octets.
+    fn rsa_jwk(key: &rsa::PrivateKey) -> Value {
+        use rsa::traits::PublicKeyParts as _;
+        let uint = |bytes: Box<[u8]>| {
+            let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+            b64(&bytes[first..])
+        };
+        json!({"kty": "RSA", "n": uint(key.n_bytes()), "e": uint(key.e_bytes())})
+    }
+
+    /// A salt source for RSASSA-PSS signatures that gives the same octets on every run,
+    /// SHA-512 over a counter, so that the fixtures are the same on every run. Not
+    /// unpredictable, which PSS asks of a signer's salt, and so for fixtures alone.
+    struct FixedSalt {
+        counter: u64,
+        block: Vec<u8>,
+    }
+
+    impl rand_core::TryRng for FixedSalt {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut octets = [0; 4];
+            self.try_fill_bytes(&mut octets)?;
+            Ok(u32::from_le_bytes(octets))
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut octets = [0; 8];
+            self.try_fill_bytes(&mut octets)?;
+            Ok(u64::from_le_bytes(octets))
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            for octet in dst {
+                if self.block.is_empty() {
+                    self.block = Sha512::digest(self.counter.to_be_bytes()).to_vec();
+                    self.counter += 1;
+                }
+                *octet = self.block.pop().unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    impl rand_core::TryCryptoRng for FixedSalt {}
+
+    /// A signature over `message` under `algorithm`, RS256 to PS512 (RFC 7518 §3.3,
+    /// §3.5), by `key`. RSASSA-PKCS1-v1_5 is deterministic, and a PSS salt, as long as the
+    /// hash's output, comes from [`FixedSalt`].
+    fn rsa_sign(algorithm: &str, key: rsa::PrivateKey, message: &[u8]) -> Vec<u8> {
+        use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _, Signer as _};
+        use sha2::Sha384;
+        let mut salt = FixedSalt {
+            counter: 0,
+            block: Vec::new(),
+        };
+        match algorithm {
+            "RS256" => rsa::pkcs1v15::SigningKey::<Sha256>::new(key)
+                .sign(message)
+                .to_vec(),
+            "RS384" => rsa::pkcs1v15::SigningKey::<Sha384>::new(key)
+                .sign(message)
+                .to_vec(),
+            "RS512" => rsa::pkcs1v15::SigningKey::<Sha512>::new(key)
+                .sign(message)
+                .to_vec(),
+            "PS256" => rsa::pss::SigningKey::<Sha256>::new(key)
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            "PS384" => rsa::pss::SigningKey::<Sha384>::new(key)
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            "PS512" => rsa::pss::SigningKey::<Sha512>::new(key)
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            other => panic!("{other} is not an RSA algorithm"),
+        }
+    }
+
+    /// The curated example's payload from an `https:` issuer, whose key vcrd cannot
+    /// obtain, with `key` in the header's `jwk`, which `kid` names by its JWK Thumbprint
+    /// URI (RFC 9278), as `embedded-jwk-https-issuer.jwt` has it, signed under `algorithm`
+    /// by that key. Without the caller's opt-in the embedded key is refused; with it, the
+    /// embedded key decides (ARCHITECTURE §8).
+    fn rsa_embedded(algorithm: &str, key: rsa::PrivateKey) -> Vec<u8> {
+        let (_, mut header, mut payload) = example_parts();
+        let jwk = rsa_jwk(&key);
+        let thumbprint = b64(&Sha256::digest(serde_json::to_vec(&jwk).unwrap()));
+        header["alg"] = json!(algorithm);
+        header["jwk"] = jwk;
+        header["kid"] = json!(format!(
+            "urn:ietf:params:oauth:jwk-thumbprint:sha-256:{thumbprint}"
+        ));
+        payload["issuer"] = json!("https://issuer.example");
+        let signing_input = format!("{}.{}", b64_json(&header), b64_json(&payload));
+        let signature = rsa_sign(algorithm, key, signing_input.as_bytes());
+        format!("{signing_input}.{}", b64(&signature)).into_bytes()
+    }
+
+    /// RS384, RS512, PS256, PS384 and PS512, with RFC 7520 §3.4's key in the header's
+    /// `jwk`. Correctly signed. RS256 is a key set example, from vcrd-cli's generator
+    /// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01).
+    fn alg_rsa(algorithm: &str) -> Vec<u8> {
+        rsa_embedded(algorithm, rfc7520_key())
+    }
+
+    /// RS256 under RFC 9500's testRSA1024, a 1024-bit key, which RFC 7518 §3.3 forbids
+    /// (ARCHITECTURE §10 [S1]), in the header's `jwk`. Correctly signed, so that its test
+    /// exercises vcrd's minimum, not a signature that fails for some other reason.
+    fn weak_key_rsa() -> Vec<u8> {
+        rsa_embedded("RS256", test_rsa1024_key())
     }
 
     /// A key for one of the ECDSA algorithms (RFC 7518 §3.4).
