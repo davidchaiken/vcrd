@@ -57,7 +57,7 @@ ones it does not. `vcrd-core` depends on:
 |---|---|---|
 | EdDSA | `ed25519-dalek`, `curve25519-dalek` | Ed25519 verification, and whether a signature's R has small order (§8) |
 | ECDSA | `p256`, `p384`, `p521`, on `ecdsa` 0.17 and `elliptic-curve` 0.14 | ES256, ES384 and ES512, and P-256, P-384 and P-521 keys from a JWK or a `did:key` |
-| RSA | `rsa` | RS256 (PKCS #1 v1.5) |
+| RSA | `rsa` | RS256, RS384 and RS512 (RSASSA-PKCS1-v1_5) and PS256, PS384 and PS512 (RSASSA-PSS), and RSA keys from a JWK |
 | MAC | `hmac` | HS256 |
 | Digest | `sha2` | SHA-256, SHA-384 and SHA-512 for every algorithm above |
 | JWS encoding | `base64` | base64url segments of the compact serialization |
@@ -103,6 +103,19 @@ which `hmac` turns on for the whole build. vcrd-cli's tests sign with `p256` too
 dev-dependency, for the one key set example made by ECDSA public-key recovery
 (`fixtures/different-keys-correct.jwks.json`).
 
+Milestone 2's slice 7 added `rsa` 0.10.0 (DEVELOPMENT-PLAN.md, milestone 2, decided
+2026-12-01), a stable release of 2026-11-08 on `crypto-bigint` 0.7, `sha2` 0.11 and
+`digest` 0.11, which the curve crates had already brought. It is built without default
+features, with `pkcs1v15` alone, which RS256 needs: no `std`, `getrandom` or `encoding`
+(`pkcs1`, `pkcs8`, `spki` and PEM). As with `ecdsa`, vcrd links signing code it never
+calls: `rsa` 0.10 compiles private keys, PSS signing and key generation whatever the
+features. It added three entries to the lockfile: `rsa`, `crypto-primes`, which key
+generation uses, and `serdect`, which no build uses (`cargo tree --workspace --target all
+--all-features -i serdect` prints nothing), as `testing_table` is not built. It turns on
+`sha2`'s `zeroize` feature, which reaches `digest` and `block-buffer` for the whole build.
+vcrd-core's tests take `rand_core`, already in the lockfile, for a fixed salt source that
+signs the PSS fixtures, and vcrd-cli's tests take `rsa`, for `fixtures/alg-rs256.jwt`.
+
 **No JOSE library.** REQUIREMENTS §10 has vcrd implement the JWS layer itself, so the
 graph contains no JOSE crate: vcrd's own code does algorithm policy, by-name rejection, and
 the binding of each algorithm to a key type, then calls the primitives directly
@@ -113,14 +126,16 @@ selected. Verification operates on public data — the message, the signature, a
 public key — so variable-time arithmetic leaks nothing. The one secret is an HS256 key, and
 the MAC comparison there is constant-time: `digest`'s `Mac::verify_slice` compares tags
 with `subtle`'s `ct_eq` (`digest-0.10.7/src/mac.rs:173`, the version in the prototype's
-lockfile). RSA padding checks are also constant-time
-(`rsa-0.9.10/src/algorithms/pkcs1v15.rs:143–147`).
+lockfile). `rsa` 0.10.0 also compares in constant time: an RSASSA-PKCS1-v1_5 encoded
+message with `ct_eq` (`pkcs1v15_sign_unpad`, in `src/algorithms/pkcs1v15.rs`), and a PSS
+signature's salt and hash likewise (`src/algorithms/pss.rs`), though what verification
+compares is public.
 
 **Audit status** (§10 [C1]), as each crate's README states it at the version in the
-lockfile, read on docs.rs on 2026-11-29 and 2026-11-30. None of these crates' timing can
-leak a secret in vcrd, which only verifies; their audit status bears on correctness.
-`rfc6979` and `hmac` are linked and unused until HS256; `rsa` and `hmac` join the table in
-milestone 2's slices 7 and 8.
+lockfile, read on docs.rs on 2026-11-29, 2026-11-30 and 2026-12-03. None of these crates'
+timing can leak a secret in vcrd, which only verifies; their audit status bears on
+correctness. `rfc6979` and `hmac` are linked and unused until HS256, and `hmac` joins the
+table in milestone 2's slice 8.
 
 | Crate | Version | Audit | Constant time |
 |---|---|---|---|
@@ -135,6 +150,8 @@ milestone 2's slices 7 and 8.
 | `fiat-crypto` | 0.3.0 | none stated; code extracted from the Coq fiat-crypto libraries | none stated |
 | `sha2` | 0.11.1 | none stated | none stated |
 | `ctutils`, `cmov` | 0.4.8, 0.5.4 | "never been independently audited"; each lists past advisories, and `cargo audit` reports none against these versions | guaranteed on x86_64 and aarch64, best effort elsewhere |
+| `rsa` | 0.10.0 | audited before, but the implementation "has diverged significantly since then"; the issues found since are resolved in 0.10, and RustSec lists RUSTSEC-2023-0071, the Marvin attack, as patched in it, though its `pkcs1v15` module still calls the crate vulnerable to that attack (RustCrypto/RSA issue #626) | hardening in progress (RustCrypto/RSA issue #711); the attacks it names recover a private key, which vcrd never uses |
+| `crypto-primes` | 0.7.2 | none stated | none stated; it generates primes, for key generation alone |
 
 ### Feature gates
 
@@ -329,7 +346,7 @@ disclosure, which is neither present nor absent (§10 [Q3]).
 | `ProofInput` | what a suite verifies | phase runner | carries no provenance (§5) |
 | `ContainedInput` | a credential found inside another | format's parse | bytes, media-type hint, and location; dispatched by the runner, not the format |
 | `Context` | everything injected | frontend | no default clock |
-| `Limits` | size, depth, claim-count, containment-depth, and contained-count caps | frontend, via `Context` | applied before the work they bound (§4) |
+| `Limits` | size, depth, claim-count, containment-depth and contained-count caps, the key set's size, and an RSA modulus's length | frontend, via `Context` | applied before the work they bound (§4) |
 | `Registry` | available formats and suites | frontend | trait objects (§5) |
 
 ### The injected `Context`
@@ -449,6 +466,11 @@ REQUIREMENTS §6 requires a limit to run before the work it bounds. For a compac
    checked against the number the parse returned, and the containment-depth cap against
    the current depth. Each contained input then goes through steps 1 to 5 in its own
    right, so its size and depth are bounded by the same caps.
+
+An RSA key in a JWK, the header's `jwk` or a key set member, has the length of its modulus
+checked against its cap, from the octets of `n`, before `rsa` builds the key: building it
+computes the modulus's Montgomery parameters, and the arithmetic of every proof with it
+grows with the modulus (§8, "A JWK's key"; §10 [Q4]).
 
 An input over a cap is attributed to the caller's policy, exit 5 (§6): the input is not
 malformed, since the standards set no such limits, and vcrd could process it; a setting
@@ -800,7 +822,8 @@ The terms, used in this sense in the output and its documentation:
   attempted when the check was not made, with findings that say why. vcrd says *valid*
   only of time periods.
 - **Refused** — a key that key resolution will not let decide the outcome: because of a
-  property of the key (weak, not a signing key, or a type vcrd does not support); because
+  property of the key (weak, an RSA modulus longer than the caller's limit, not a signing
+  key, or a type vcrd does not support); because
   it is an embedded key alone and the caller has not opted in, or one of two embedded
   keys that differ; or, for a caller-supplied key, because it stands in when none is
   chosen, or because it is the key of a member that is not eligible.
@@ -936,6 +959,31 @@ for P-521 as an extension of the method.
 A component before the multibase value, which did:key v0.9's Create algorithm reads as a
 version and its syntax does not have, is reported as `version_present`.
 
+### A JWK's key
+
+A header's `jwk` and a key set member are read as RFC 7517 and RFC 7518 §6 define them,
+each in one encoding only, so that one key has one thumbprint (RFC 7638), by which vcrd
+compares keys (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29 and 2026-12-01):
+
+- An Ed25519 key's `x` is 32 octets of strict base64url, the canonical encoding of its
+  point (RFC 8037 §2), as in a `did:key`.
+- An EC key's `x` and `y` are strict base64url of exactly the curve's coordinate length
+  (RFC 7518 §6.2.1.2–6.2.1.3), and together a point on the curve: coordinates split one
+  octet early, `x` one octet short and `y` one long, would otherwise give the same point
+  under another thumbprint. A curve vcrd does not verify, such as `secp256k1`, is read,
+  and refused by type.
+- An RSA key's `n` and `e` are Base64urlUInt, strict base64url in the fewest octets, with
+  no leading zero octet (RFC 7518 §2, §6.3.1.1), for the same reason. RFC 8017 §3.1 sets
+  the rest: an odd `n`, and an odd `e` of at least 3 and less than `n`. `rsa` refuses an
+  `e` above 2^33 − 1, which RFC 8017 allows, so vcrd reads such a key and refuses it by
+  type. A modulus longer than `Limits::max_rsa_modulus_bits`, 4096 bits by default, is
+  not built (§4): the header's `jwk` is refused (`too_large`), with
+  `verify.key_too_large`, attributed to caller policy, and a key set member is one
+  RFC 7517 §5 says to ignore. `rsa`'s own bounds, 1024 to 8192 bits, do not apply: vcrd
+  passes its own range to `PublicKey::new_with_size_limits` (`src/public_key.rs` in
+  `rsa` 0.10.0), so that a shorter modulus is read and reported weak ("Weak keys",
+  below), and the limit is the caller's.
+
 ### The provenance record
 
 Shown for the fixture `fixtures/embedded-jwk.jwt`, where the credential carries another
@@ -1050,7 +1098,8 @@ hash of the secret, and the output is often shared more widely than the input.
 | ES256 (RFC 7518 §3.4) | EC, P-256 | `p256`, with SHA-256 |
 | ES384 | EC, P-384 | `p384`, with SHA-384 |
 | ES512 | EC, P-521 | `p521`, with SHA-512 |
-| RS256 | RSA | `rsa`, PKCS #1 v1.5 with SHA-256 |
+| RS256, RS384, RS512 (RFC 7518 §3.3) | RSA | `rsa`, RSASSA-PKCS1-v1_5 with SHA-256, SHA-384 or SHA-512 |
+| PS256, PS384, PS512 (RFC 7518 §3.5) | RSA | `rsa`, RSASSA-PSS with SHA-256, SHA-384 or SHA-512, MGF1 on the same hash, and a salt as long as the hash's output |
 | HS256 | oct | `hmac`, `sha2` |
 
 - **The algorithm is checked, never obeyed.** The header's `alg` resolves only to an
@@ -1091,6 +1140,19 @@ hash of the secret, and the output is often shared more widely than the input.
   turn (r, s) into (r, n − s), and either verifies, so an ECDSA JWS's bytes do not
   identify a credential, and no consumer should treat them as if they did
   (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29).
+- **An RSA signature is k octets, and as an integer less than the modulus n** (RFC 8017
+  §8.1.2 and §8.2.2, steps 1 and 2), k being the modulus's length in octets. Any other
+  length is `verify.signature_length`, and a signature not less than n is
+  `verify.signature_scalar_out_of_range`, RFC 8017 §5.2.2's "signature representative out
+  of range". `rsa` checks both too, but with the one error it gives every failure, so vcrd
+  checks them first, to name them. A PSS signature's salt is as long as the hash's output
+  (RFC 7518 §3.5), and one with another salt length is `verify.signature_invalid`; a
+  finding of its own is a potential future feature (DEVELOPMENT-PLAN.md, "Deferred past
+  the first release").
+- **One RSA key serves every RS and PS algorithm.** RFC 8725 §3.1 has each key used with
+  exactly one algorithm, but an RSA key does not say which, and only a key set member's
+  own `alg` binds it to one (an eligible member's, above). An embedded key's `alg` binds
+  nothing: the credential asserts it.
 
 ### Weak keys
 
@@ -1105,7 +1167,7 @@ rejects the set (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29). The crit
 |---|---|---|
 | EdDSA | a small-order public key is weak (`VerifyingKey::is_weak`); `verify_strict` also rejects a small-order signature point R, which vcrd checks first so that the finding names it (`verify.signature_small_order`). An S not less than the group order is invalid (RFC 8032 §5.1.7), and vcrd checks that too (`verify.signature_scalar_out_of_range`): `ed25519-dalek` accepts such an S when its `legacy_compatibility` feature is on, which Cargo turns on for the whole build if any crate in it asks | no — vcrd must check |
 | ES256, ES384, ES512 | the identity point; P-256, P-384 and P-521 have cofactor 1, so no other point has small order | yes, and no encoding vcrd decodes can hold it: a `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length, a JWK has no coordinates for it, and (0, 0) is not on these curves. `elliptic-curve` 0.14.3 also refuses it, in `PublicKey::from_sec1_point` |
-| RS256 | modulus of at least 2048 bits (RFC 7518 §3.3, a MUST); odd exponent of at least 3 | partly — `RsaPublicKey::new` rejects even and out-of-range exponents, but sets no minimum modulus (`rsa-0.9.10/src/key.rs:501–533`) |
+| RS256 to RS512, PS256 to PS512 | modulus of at least 2048 bits (RFC 7518 §3.3 and §3.5, MUSTs); an odd exponent of at least 3, less than the modulus (RFC 8017 §3.1) | the exponent, yes: `rsa` 0.10.0's `PublicKey::new_with_size_limits` (`src/public_key.rs`) refuses an even, too small or too large one, and an even modulus, and vcrd reports the key invalid; the minimum modulus, no — vcrd passes its own range, and `PublicKey::weakness` checks it, with the criterion `modulus_too_short` (§10 [S1]) |
 | HS256 | key of at least 256 bits (RFC 7518 §3.2, a MUST) | no |
 
 The prototype enforced none of the rows that need vcrd's own check (§10 [S1], [S2]).
@@ -1117,9 +1179,9 @@ mechanism and its status:
 
 | Threat | Mechanism | Section | Status |
 |---|---|---|---|
-| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; with RSA and HMAC keys in milestone 2's slices 7 and 8 |
+| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; RSA keys since milestone 2's slice 7, which only the RS and PS algorithms take; HMAC keys in slice 8 |
 | false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time, and two different keys with correct proofs by `fixtures/different-keys-correct.jwt` |
-| false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA and ECDSA, for every key source; tested by `fixtures/weak-key.jwt` and `small-order-r.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source; RSA and HMAC in milestone 2's slices 7 and 8 |
+| false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA, ECDSA and RSA, for every key source; tested by `fixtures/weak-key.jwt`, `small-order-r.jwt` and `weak-key-rsa.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source; HMAC in milestone 2's slice 8 |
 | false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | designed; in the prototype |
 | verification steered to fetch key material from an attacker-chosen location | the blocking rule stops verify on a dangerous inspect failure | §4 | designed; no case implemented |
 | crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | designed; the prototype's limits were misordered |
@@ -1161,7 +1223,10 @@ valid.
 
 Each becomes a test observed to fail and then to pass (REQUIREMENTS §11):
 
-- **[S1]** RSA keys shorter than 2048 bits are accepted (RFC 7518 §3.3; §8).
+- ~~**[S1]** RSA keys shorter than 2048 bits are accepted (RFC 7518 §3.3; §8).~~
+  Resolved in milestone 2, slice 7: `verify.weak_key`, with the criterion
+  `modulus_too_short`, for every key source, on `fixtures/weak-key-rsa.jwt`, and
+  `verify.key_set_weak_key` for a key set member.
 - **[S2]** HS256 keys shorter than 256 bits are accepted (RFC 7518 §3.2; §8).
 - ~~**[S3]** `validUntil` earlier than `validFrom` is not rejected (VCDM 2.0 §4.9).~~
   Resolved in milestone 1, slice 3: `inspect.valid_until_before_valid_from`, on
@@ -1219,8 +1284,12 @@ change.
   finding 2).
 - **[Q3] Withheld claims** — how the `Document` represents a claim that exists but was not
   disclosed (§3).
-- **[Q4] RSA maximum key size** — the crate rejects moduli over 4096 bits by default; decide
-  whether to raise that (§8).
+- ~~**[Q4] RSA maximum key size** — the crate rejects moduli over 4096 bits by default;
+  decide whether to raise that (§8).~~ Resolved in milestone 2, slice 7:
+  `Limits::max_rsa_modulus_bits`, 4096 bits by default, which the caller can raise. A
+  longer modulus is attributed to caller policy: `verify.key_too_large` for the header's
+  `jwk`, and a key set member ignored. `rsa` 0.10's own maximum is 8192 bits, and vcrd
+  passes its own range to it (§4; §8, "A JWK's key").
 - **[Q5] Revisit `#[non_exhaustive]` before 1.0.** §3 leaves the result enums exhaustive so
   that a new variant breaks the JSON mapping and forces a decision. After 1.0, each new
   variant becomes a major-version change for consumers outside the repository, and this
@@ -1283,8 +1352,8 @@ change.
   status", from each crate's README at the version in the lockfile. `p521` 0.14's keys are
   `ecdsa`'s generic types, which have `Debug`, and no accessor is gated; its signing gives
   RFC 6979 A.2.7's answers, though a note in its own test says otherwise
-  (`rfc6979_known_answers` in `vcrd-core/src/suites/jws.rs`). `rsa` and `hmac` join the
-  table in slices 7 and 8.
+  (`rfc6979_known_answers` in `vcrd-core/src/suites/jws.rs`). `rsa` and `crypto-primes`
+  joined the table in slice 7, and `hmac` joins it in slice 8.
 - ~~**[C2] Choose the elliptic-curve crate generation.** The prototype used the 0.13 line so
   that `p256` and `p521` share one generation of their common traits; a 0.14 line exists
   and may fix the `p521` issues in [C1]. Milestone 1 took `ed25519-dalek` 3 with `sha2`
@@ -1299,8 +1368,8 @@ change.
   §3.1 but `none`; ES256K a named follow-on, [C4]; Ed448 not planned, chosen as a
   convenient example of an unsupported algorithm because it is rarely used, and to be
   supported if it becomes widely adopted or a user asks for it. ES256, ES384 and
-  ES512 are verified since milestone 2's slice 6; the RS and PS families come in slice 7,
-  and the HS family in slice 8. The fixture for an unsupported algorithm,
+  ES512 are verified since milestone 2's slice 6, and the RS and PS families since slice
+  7; the HS family comes in slice 8. The fixture for an unsupported algorithm,
   `fixtures/alg-ed448.jwt`, needs one that stays unsupported: when Ed448 is supported,
   the fixture moves to another algorithm.
 - **[C4] ES256K** (RFC 8812), left out of milestone 2's coverage (DEVELOPMENT-PLAN.md,

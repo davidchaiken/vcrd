@@ -431,6 +431,14 @@ pub enum FindingDetail {
         key: Box<KeyRef>,
         criterion: WeakKeyCriterion,
     },
+    /// An RSA key whose modulus is longer than `Limits::max_rsa_modulus_bits`, a limit the
+    /// caller can raise (ARCHITECTURE §10 [Q4]). Attributed to caller policy.
+    KeyTooLarge {
+        key: Box<KeyRef>,
+        /// The modulus's length in bits.
+        bits: usize,
+        limit: usize,
+    },
     /// The only key on offer is one the credential carries about itself, which vcrd
     /// uses only on the caller's opt-in (REQUIREMENTS §10). Attributed to caller
     /// policy.
@@ -675,6 +683,7 @@ impl FindingDetail {
             FindingDetail::DidKeyCodecUnsupported { .. } => "verify.did_key_codec_unsupported",
             FindingDetail::DidKeyNotForSigning { .. } => "verify.did_key_not_for_signing",
             FindingDetail::WeakKey { .. } => "verify.weak_key",
+            FindingDetail::KeyTooLarge { .. } => "verify.key_too_large",
             FindingDetail::EmbeddedKeyRefused { .. } => "verify.embedded_key_refused",
             FindingDetail::EmbeddedKeyMismatch { .. } => "verify.embedded_key_mismatch",
             FindingDetail::EmbeddedKeyProofCorrect { .. } => "verify.embedded_key_proof_correct",
@@ -812,6 +821,12 @@ pub enum NotDeciding {
 pub enum WeakKeyCriterion {
     /// An EdDSA key of small order, such as the identity point (`VerifyingKey::is_weak`).
     SmallOrder,
+    /// An RSA key whose modulus is shorter than RFC 7518 §3.3 and §3.5 require, 2048 bits.
+    ModulusTooShort {
+        /// The modulus's length in bits.
+        bits: usize,
+        minimum: usize,
+    },
 }
 
 /// Why a `jwk` is not a public key vcrd can read (RFC 7517 §4; RFC 7518 §6; RFC 8037
@@ -857,6 +872,13 @@ pub enum KeySetMemberProblem {
     /// The parameters do not decode to a key, such as an Ed25519 `x` that is not a point,
     /// or an EC `x` shorter than its curve's coordinates.
     KeyInvalid,
+    /// An RSA modulus longer than `Limits::max_rsa_modulus_bits`: a value out of the
+    /// supported range (RFC 7517 §5; DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01).
+    ModulusTooLarge {
+        /// The modulus's length in bits.
+        bits: usize,
+        limit: usize,
+    },
 }
 
 /// Why `issuer` is not an issuer identifier (VCDM 2.0 §4.7).

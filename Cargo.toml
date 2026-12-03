@@ -41,6 +41,12 @@ ed25519-dalek = "3.0"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+# RS256, RS384, RS512, PS256, PS384 and PS512, and their keys (DEVELOPMENT-PLAN.md,
+# milestone 2, decided 2026-12-01). `pkcs1v15` alone, which RS256 needs, without `std`,
+# `getrandom` or `encoding` (pkcs1, pkcs8, spki and PEM). rsa 0.10 compiles private keys,
+# PSS signing and key generation whatever the features, so vcrd links signing code it
+# never calls.
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
 # Lexical checks against the grammars standards publish, such as XML Schema's
 # dateTimeStamp. The patterns are ASCII, so the default Unicode tables are left out.
 regex = { version = "1.13", default-features = false, features = ["std"] }
@@ -61,6 +67,9 @@ predicates = "3.1"
 # Without the default fork, timeout and bit-set features, which bring tempfile and
 # rusty-fork.
 proptest = { version = "1.11", default-features = false, features = ["std"] }
+# The trait for the deterministic salt source the tests sign RSASSA-PSS with. Already in
+# the lockfile, through rsa.
+rand_core = { version = "0.10", default-features = false }
 
 [workspace.lints.rust]
 # Also `#![forbid(unsafe_code)]` in each crate root; this copy reaches new crates

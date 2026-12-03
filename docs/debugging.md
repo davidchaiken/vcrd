@@ -62,7 +62,7 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
 
 ## The launch configurations
 
-`.vscode/launch.json` holds seven, in the Run and Debug view:
+`.vscode/launch.json` holds eight, in the Run and Debug view:
 
 - **vcrd: pick an input** asks for a subcommand, `verify` or `inspect`, and an input
   from `examples/` or `fixtures/`; type to filter the list. It passes
@@ -93,6 +93,9 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
   --key-set fixtures/different-keys-correct.jwks.json`. Two members hold different keys
   that both verify the one ES256 signature, and success is impossible whatever the
   opt-ins.
+- **vcrd: alg-rs256** runs `verify fixtures/alg-rs256.jwt --key-set
+  fixtures/alg-rs256.jwks.json`. The one member holds an RSA key, which decides, and
+  the RS256 signature's proof is correct.
 - **vcrd: file in editor (current time)** runs the subcommand on the file in the active
   editor tab, with the system clock. Use it for a credential from outside the
   repository.
@@ -253,6 +256,12 @@ Run each row with **vcrd: pick an input**, choosing `verify` and the row's input
 | The signature check, where `verify_strict` rejects the signature | `fixtures/tampered-claim.jwt` | `eddsa` | Step Out: the value returned | `vcrd-core/src/suites/jws.rs` |
 | The small-order check, before `verify_strict`, which would reject the signature without naming why | `fixtures/small-order-r.jwt` | `eddsa` | Step Over: `small_order` | `vcrd-core/src/suites/jws.rs` |
 | Each key's proof, the embedded key's correct where the issuer key's is incorrect, and the finding that says so (ARCHITECTURE §8, "Keys and proofs") | `fixtures/embedded-jwk.jwt` | `key_reports` | Step Over to its last line: `provenance` and `findings` | `vcrd-core/src/runner.rs` |
+
+Run with **vcrd: alg-rs256**:
+
+| To see | Input | Break in | Look at | File |
+|---|---|---|---|---|
+| An RSA signature's length and range, checked before `rsa` verifies it (RFC 8017 §8.2.2) | `fixtures/alg-rs256.jwt` | `rsassa` | At the breakpoint: `algorithm`, `RS256`, and `signature`, 256 octets. Step Over: `expected`, the modulus's length in octets, and `n`, the modulus. Step Out: the value returned, `Correct` | `vcrd-core/src/suites/jws.rs` |
 
 ### Setting breakpoints
 

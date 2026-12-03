@@ -682,6 +682,7 @@ fn key_phrase(key: &KeyView, with_proof: bool) -> String {
     if let Some(refused) = key.refused {
         let why = match refused {
             "weak_key" => "a weak key",
+            "too_large" => "longer than the caller's limit",
             "not_for_signing" => "not a signing key",
             "type_unsupported" => "a type vcrd cannot use",
             "embedded_key_alone" => "alone, without the opt-in",

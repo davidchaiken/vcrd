@@ -233,7 +233,7 @@ Where a result answers each question about its keys:
 | Is the deciding proof correct? | `outcome`, and that key's `proof` | Outcome |
 | Is the proof with another key correct? | that key's `proof` | `proof correct`, `proof incorrect` or `proof not attempted` |
 | Which members of the key set hold a key? | its `members`, each by `index` and `kid` | `caller-supplied key, from key set member 0 (kid k1)`, or `members 0 (kid k1) and 3` |
-| Why may a key not decide? | its `refused`: `weak_key`, `not_for_signing`, `type_unsupported`, `embedded_key_alone`, `embedded_keys_differ`, `not_found`, `excluded_by_member`, `kid_not_header_kid` or `alg_alias` | `refused:` and a phrase |
+| Why may a key not decide? | it's `refused`: `weak_key`, `too_large`, `not_for_signing`, `type_unsupported`, `embedded_key_alone`, `embedded_keys_differ`, `not_found`, `excluded_by_member`, `kid_not_header_kid` or `alg_alias` | `refused:` and a phrase |
 
 The findings that say what the keys and proofs show:
 
@@ -247,6 +247,7 @@ The findings that say what the keys and proofs show:
 | An issuer key vcrd cannot obtain, while another key decides. | [`verify.issuer_key_not_obtained`](findings.md#verify.issuer_key_not_obtained), a warning; with no other key, [`verify.issuer_method_unsupported`](findings.md#verify.issuer_method_unsupported), an error |
 | No key may decide, and nothing above says why. | [`verify.no_key_material`](findings.md#verify.no_key_material), an error |
 | A refused issuer key. | [`verify.weak_key`](findings.md#verify.weak_key), [`verify.did_key_not_for_signing`](findings.md#verify.did_key_not_for_signing) or [`verify.did_key_codec_unsupported`](findings.md#verify.did_key_codec_unsupported), errors; warnings when the override sets the issuer key aside |
+| A weak embedded key, or an RSA embedded key longer than the caller's limit. | [`verify.weak_key`](findings.md#verify.weak_key) or [`verify.key_too_large`](findings.md#verify.key_too_large), warnings, since a refused embedded key never decides |
 | No eligible member's key gives a correct proof, and none is chosen to explain why; not when the algorithm itself is refused, whose finding then says why no proof was made. | [`verify.caller_key_not_found`](findings.md#verify.caller_key_not_found), an error |
 | A member whose key's proof is correct has its own `alg`, `use` or `key_ops` excluding the algorithm. | [`verify.caller_key_excluded`](findings.md#verify.caller_key_excluded), an error when no eligible member's key gives a correct proof, a warning otherwise |
 | A member whose key's proof is correct has a `kid` that is not the header's. | [`verify.key_set_kid_not_header_kid`](findings.md#verify.key_set_kid_not_header_kid): with `--key-set-checks strict`, as the row above; with `lenient`, a warning |
@@ -284,7 +285,7 @@ when no key decides, and `keys`, each distinct key once:
 | `jwk` | with `thumbprint`, or for a symmetric key | the key as a JWK; for a symmetric key, its `kty`, and its `k` at `--unsafe=2` |
 | `masked` | for a symmetric key below `--unsafe=2` | the secret parameters left out of `jwk`: `["k"]` |
 | `proof` | always | the proof's result with it as the proof key, which vcrd makes for information whether or not the key can decide |
-| `refused` | when the key may not decide | why: `weak_key`, `not_for_signing`, `type_unsupported`, `embedded_key_alone`, `embedded_keys_differ`, `not_found` (the caller-supplied key that stands in when none is chosen), or, for the key of a member that is not eligible, `excluded_by_member`, `kid_not_header_kid` or `alg_alias` |
+| `refused` | when the key may not decide | why: `weak_key`, `too_large` (an RSA modulus longer than the caller's limit), `not_for_signing`, `type_unsupported`, `embedded_key_alone`, `embedded_keys_differ`, `not_found` (the caller-supplied key that stands in when none is chosen), or, for the key of a member that is not eligible, `excluded_by_member`, `kid_not_header_kid` or `alg_alias` |
 
 `outcome: not_attempted` with another key's `proof: correct` means that the signature
 holds for a key vcrd did not let decide (REQUIREMENTS §10).
@@ -299,7 +300,8 @@ An embedded key's private members, if any, are never part of its JWK here. Findi
 keys name them the same way, without the JWK: `key`, and for the embedded key
 `embedded_key`, each with its `kinds`, `method` or `location`, and `thumbprint`.
 `verify.weak_key` adds `criterion`, the weak-key test the key fails: for Ed25519,
-`small_order`.
+`small_order`; for RSA, `{"modulus_too_short": {"bits": b, "minimum": 2048}}`.
+`verify.key_too_large` adds `bits` and `limit`.
 
 ### Making a key set from a credential
 

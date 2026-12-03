@@ -951,6 +951,12 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "key": key_ref(key),
             "criterion": weak_key_criterion(*criterion),
         }),
+        FindingDetail::KeyTooLarge { key, bits, limit } => json!({
+            "type": "key_too_large",
+            "key": key_ref(key),
+            "bits": bits,
+            "limit": limit,
+        }),
         FindingDetail::EmbeddedKeyRefused { location } => {
             json!({"type": "embedded_key_refused", "location": location})
         }
@@ -1127,6 +1133,9 @@ fn key_set_member_problem(problem: &KeySetMemberProblem) -> Value {
             json!({"parameter_invalid": parameter})
         }
         KeySetMemberProblem::KeyInvalid => json!("key_invalid"),
+        KeySetMemberProblem::ModulusTooLarge { bits, limit } => {
+            json!({"modulus_too_large": {"bits": bits, "limit": limit}})
+        }
     }
 }
 
@@ -1134,6 +1143,7 @@ fn key_set_member_problem(problem: &KeySetMemberProblem) -> Value {
 fn refusal_name(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::WeakKey => "weak_key",
+        Refusal::TooLarge => "too_large",
         Refusal::NotForSigning => "not_for_signing",
         Refusal::TypeUnsupported => "type_unsupported",
         Refusal::EmbeddedKeyAlone => "embedded_key_alone",
@@ -1145,10 +1155,14 @@ fn refusal_name(refusal: Refusal) -> &'static str {
     }
 }
 
-/// A weak-key criterion of ARCHITECTURE §8's table.
-fn weak_key_criterion(criterion: WeakKeyCriterion) -> &'static str {
+/// A weak-key criterion of ARCHITECTURE §8's table: its name, and with a measure, the
+/// key's and the criterion's.
+fn weak_key_criterion(criterion: WeakKeyCriterion) -> Value {
     match criterion {
-        WeakKeyCriterion::SmallOrder => "small_order",
+        WeakKeyCriterion::SmallOrder => json!("small_order"),
+        WeakKeyCriterion::ModulusTooShort { bits, minimum } => {
+            json!({"modulus_too_short": {"bits": bits, "minimum": minimum}})
+        }
     }
 }
 

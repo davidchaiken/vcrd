@@ -42,6 +42,9 @@ ed25519-dalek.workspace = true
 # recovery gives (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-30). Already a
 # vcrd-core dependency.
 p256.workspace = true
+# For fixtures/alg-rs256.jwt, the RS256 key set example, signed with RFC 7520 §3.4's key
+# (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01). Already a vcrd-core dependency.
+rsa.workspace = true
 sha2.workspace = true
 
 [lints]

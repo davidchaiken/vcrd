@@ -20,11 +20,12 @@ pub const HTTPS_ISSUER: &str = "https://issuer.example";
 
 /// The committed examples of key sets in fixtures/, by name: each a credential,
 /// `NAME.jwt`, and the key set to verify it with, `NAME.jwks.json`.
-pub const KEY_SET_EXAMPLES: [&str; 4] = [
+pub const KEY_SET_EXAMPLES: [&str; 5] = [
     "caller-key-unlike-issuer",
     "key-set-kid",
     "key-set-kid-not-header-kid",
     "different-keys-correct",
+    "alg-rs256",
 ];
 
 /// The credential and key set of a committed example, by name.
@@ -34,6 +35,7 @@ pub fn key_set_example(name: &str) -> (Vec<u8>, Vec<u8>) {
         "key-set-kid" => key_set_kid(),
         "key-set-kid-not-header-kid" => key_set_kid_not_header_kid(),
         "different-keys-correct" => different_keys_correct(),
+        "alg-rs256" => alg_rs256(),
         other => panic!("no key set example named {other}"),
     }
 }
@@ -174,6 +176,83 @@ fn different_keys_correct() -> (Vec<u8>, Vec<u8>) {
     )
 }
 
+/// RFC 7520 §3.4's RSA key, Figure 4: its modulus, private exponent and primes, as the
+/// RFC prints them, a line to a string. Its exponent is 65537. vcrd-core's generator
+/// signs the other RS and PS fixtures with it.
+const RFC7520_N: &str = concat!(
+    "n4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8_KuKPEHLd4rHVTeT",
+    "-O-XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz_AJmSCpMaJMRBSFKrKb2wqV",
+    "wGU_NsYOYL-QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj-",
+    "oBHqFEHYpPe7Tpe-OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde",
+    "3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3-tVTU4fg_3L_vniUFAKwuC",
+    "LqKnS2BYwdq_mzSnbLY7h_qixoR7jig3__kRhuaxwUkRz5iaiQkqgc5g",
+    "HdrNP5zw",
+);
+const RFC7520_D: &str = concat!(
+    "bWUC9B-EFRIo8kpGfh0ZuyGPvMNKvYWNtB_ikiH9k20eT-O1q_I78e",
+    "iZkpXxXQ0UTEs2LsNRS-8uJbvQ-A1irkwMSMkK1J3XTGgdrhCku9gRld",
+    "Y7sNA_AKZGh-Q661_42rINLRCe8W-nZ34ui_qOfkLnK9QWDDqpaIsA-b",
+    "MwWWSDFu2MUBYwkHTMEzLYGqOe04noqeq1hExBTHBOBdkMXiuFhUq1BU",
+    "6l-DqEiWxqg82sXt2h-LMnT3046AOYJoRioz75tSUQfGCshWTBnP5uDj",
+    "d18kKhyv07lhfSJdrPdM5Plyl21hsFf4L_mHCuoFau7gdsPfHPxxjVOc",
+    "OpBrQzwQ",
+);
+const RFC7520_P: &str = concat!(
+    "3Slxg_DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex_fp7AZ_9nR",
+    "aO7HX_-SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr_WCsmG",
+    "peNqQnev1T7IyEsnh8UMt-n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8",
+    "bUq0k",
+);
+const RFC7520_Q: &str = concat!(
+    "uKE2dh-cTf6ERF4k4e_jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT",
+    "8bR_cu0Dm1MZwWmtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7an",
+    "V5UzhM1iZ7z4yMkuUwFWoBvyY898EXvRD-hdqRxHlSqAZ192zB3pVFJ0",
+    "s7pFc",
+);
+
+/// An `https:` issuer, an RS256 signature by RFC 7520 §3.4's key, and a key set of one
+/// member holding that key, with its JWK Thumbprint URI (RFC 9278) as `kid`, which the
+/// header's `kid` names: an issuer that signs with RSA, and publishes its keys as a JWK
+/// Set. The member is matched by its `kid`, and its key decides (DEVELOPMENT-PLAN.md,
+/// milestone 2, decided 2026-12-01). RSASSA-PKCS1-v1_5 is deterministic, so the
+/// signature is the same on every run.
+fn alg_rs256() -> (Vec<u8>, Vec<u8>) {
+    use rsa::signature::{SignatureEncoding as _, Signer as _};
+    use rsa::traits::PublicKeyParts as _;
+    let decode = |text: &str| rsa::BoxedUint::from_be_slice_vartime(&super::b64_decode(text));
+    let key = rsa::PrivateKey::from_components(
+        decode(RFC7520_N),
+        decode("AQAB"),
+        decode(RFC7520_D),
+        vec![decode(RFC7520_P), decode(RFC7520_Q)],
+    )
+    .unwrap();
+    let uint = |bytes: Box<[u8]>| {
+        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+        b64(&bytes[first..])
+    };
+    let jwk = json!({"kty": "RSA", "n": uint(key.n_bytes()), "e": uint(key.e_bytes())});
+    let kid = format!(
+        "urn:ietf:params:oauth:jwk-thumbprint:sha-256:{}",
+        thumbprint_of(&jwk)
+    );
+    let mut header = header();
+    header["alg"] = json!("RS256");
+    header["kid"] = json!(kid);
+    let signing_input = format!(
+        "{}.{}",
+        b64(&serde_json::to_vec(&header).unwrap()),
+        b64(&serde_json::to_vec(&payload(HTTPS_ISSUER)).unwrap())
+    );
+    let signature = rsa::pkcs1v15::SigningKey::<Sha256>::new(key)
+        .sign(signing_input.as_bytes())
+        .to_vec();
+    let credential = format!("{signing_input}.{}", b64(&signature)).into_bytes();
+    let mut member = jwk;
+    member["kid"] = json!(kid);
+    (credential, key_set(&[member]))
+}
+
 /// A signing key from a seed derived from a label, as vcrd-core's generator derives
 /// them, so that a label names the same key in both.
 fn signing_key(label: &str) -> SigningKey {
@@ -202,10 +281,15 @@ fn jwk(key: &SigningKey) -> Value {
     json!({"kty": "OKP", "crv": "Ed25519", "x": b64(key.verifying_key().as_bytes())})
 }
 
-/// The key's JWK Thumbprint (RFC 7638): SHA-256 over its required members, which
-/// serde_json writes in lexicographic order and without whitespace.
+/// The key's JWK Thumbprint (RFC 7638).
 fn thumbprint(key: &SigningKey) -> String {
-    b64(&Sha256::digest(serde_json::to_vec(&jwk(key)).unwrap()))
+    thumbprint_of(&jwk(key))
+}
+
+/// A JWK's thumbprint (RFC 7638): SHA-256 over its required members, which serde_json
+/// writes in lexicographic order and without whitespace.
+fn thumbprint_of(jwk: &Value) -> String {
+    b64(&Sha256::digest(serde_json::to_vec(jwk).unwrap()))
 }
 
 /// The key's JWK Thumbprint URI (RFC 9278).

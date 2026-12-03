@@ -2,11 +2,13 @@
 //! type, and calls the primitive (ARCHITECTURE §5, §8).
 //!
 //! It verifies EdDSA over Ed25519, under two names: `Ed25519` (RFC 9864 §2.2) and `EdDSA`
-//! with an Ed25519 key (RFC 8037 §3.1); and ECDSA as ES256, ES384 and ES512, over P-256,
-//! P-384 and P-521 (RFC 7518 §3.4).
+//! with an Ed25519 key (RFC 8037 §3.1); ECDSA as ES256, ES384 and ES512, over P-256,
+//! P-384 and P-521 (RFC 7518 §3.4); and RSA as RS256, RS384 and RS512 (RSASSA-PKCS1-v1_5)
+//! and PS256, PS384 and PS512 (RSASSA-PSS) (RFC 7518 §3.3, §3.5).
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
+use sha2::{Sha256, Sha384, Sha512};
 
 use crate::algorithms::AlgorithmAllowlist;
 use crate::context::Context;
@@ -25,6 +27,12 @@ const EDDSA: &str = "EdDSA";
 const ES256: &str = "ES256";
 const ES384: &str = "ES384";
 const ES512: &str = "ES512";
+const RS256: &str = "RS256";
+const RS384: &str = "RS384";
+const RS512: &str = "RS512";
+const PS256: &str = "PS256";
+const PS384: &str = "PS384";
+const PS512: &str = "PS512";
 
 /// The octet length of each of R and S in an ECDSA JWS Signature, the length of the
 /// curve's order (RFC 7518 §3.4): 32 for ES256, 48 for ES384 and 66 for ES512.
@@ -65,7 +73,9 @@ impl ProofSuite for Jws {
     }
 
     fn algorithms(&self) -> &'static [&'static str] {
-        &[ED25519, EDDSA, ES256, ES384, ES512]
+        &[
+            ED25519, EDDSA, ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384, PS512,
+        ]
     }
 
     fn takes_key(&self, algorithm: &str, key: KeyType<'_>) -> bool {
@@ -202,6 +212,24 @@ impl ProofSuite for Jws {
                     Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
                 }
             }),
+            (RS256, Some(PublicKey::Rsa(key))) => rsassa(RS256, key, signature, || {
+                key.pkcs1v15_verify::<Sha256>(signing_input, signature)
+            }),
+            (RS384, Some(PublicKey::Rsa(key))) => rsassa(RS384, key, signature, || {
+                key.pkcs1v15_verify::<Sha384>(signing_input, signature)
+            }),
+            (RS512, Some(PublicKey::Rsa(key))) => rsassa(RS512, key, signature, || {
+                key.pkcs1v15_verify::<Sha512>(signing_input, signature)
+            }),
+            (PS256, Some(PublicKey::Rsa(key))) => rsassa(PS256, key, signature, || {
+                key.pss_verify::<Sha256>(signing_input, signature)
+            }),
+            (PS384, Some(PublicKey::Rsa(key))) => rsassa(PS384, key, signature, || {
+                key.pss_verify::<Sha384>(signing_input, signature)
+            }),
+            (PS512, Some(PublicKey::Rsa(key))) => rsassa(PS512, key, signature, || {
+                key.pss_verify::<Sha512>(signing_input, signature)
+            }),
             (algorithm, Some(key)) => not_attempted(
                 Attribution::Input,
                 FindingDetail::KeyTypeMismatch {
@@ -295,6 +323,46 @@ fn ecdsa(
         Ecdsa::Correct => (ProofOutcome::Correct { disclosed: None }, Vec::new()),
         Ecdsa::OutOfRange => failed(FindingDetail::SignatureScalarOutOfRange { algorithm }),
         Ecdsa::Incorrect => failed(FindingDetail::SignatureInvalid { algorithm }),
+    }
+}
+
+/// RS256 to RS512 (RSASSA-PKCS1-v1_5) and PS256 to PS512 (RSASSA-PSS, with MGF1 on the
+/// same hash and a salt as long as the hash's output) (RFC 7518 §3.3, §3.5), which `verify`
+/// checks. The JWS Signature is the signature S, k octets, k the modulus's length (RFC
+/// 8017 §8.1.2 and §8.2.2, step 1), and as an integer less than the modulus (step 2,
+/// RFC 8017 §5.2.2). `rsa` checks both too, but with the one error it gives every failure,
+/// so they are checked here first, to be named. A PSS signature with a salt of another
+/// length is `verify.signature_invalid` (DEVELOPMENT-PLAN.md, milestone 2, decided
+/// 2026-12-01).
+fn rsassa(
+    algorithm: &'static str,
+    key: &rsa::PublicKey,
+    signature: &[u8],
+    verify: impl FnOnce() -> rsa::Result<()>,
+) -> (ProofOutcome, Vec<Finding>) {
+    use rsa::traits::PublicKeyParts as _;
+    let expected = key.size();
+    if signature.len() != expected {
+        return not_attempted(
+            Attribution::Input,
+            FindingDetail::SignatureLength {
+                algorithm,
+                expected,
+                found: signature.len(),
+            },
+        );
+    }
+    // The modulus in k octets, so that the two compare as the integers do.
+    let n = key.n_bytes();
+    let n = n
+        .get(n.len().saturating_sub(expected)..)
+        .unwrap_or_default();
+    if signature >= n {
+        return failed(FindingDetail::SignatureScalarOutOfRange { algorithm });
+    }
+    match verify() {
+        Ok(()) => (ProofOutcome::Correct { disclosed: None }, Vec::new()),
+        Err(_) => failed(FindingDetail::SignatureInvalid { algorithm }),
     }
 }
 
@@ -528,7 +596,10 @@ mod tests {
             (declared.as_str(), supported.as_slice()),
             (
                 "ES256K",
-                &["Ed25519", "EdDSA", "ES256", "ES384", "ES512"][..]
+                &[
+                    "Ed25519", "EdDSA", "ES256", "ES384", "ES512", "RS256", "RS384", "RS512",
+                    "PS256", "PS384", "PS512"
+                ][..]
             )
         );
     }
@@ -684,8 +755,8 @@ mod tests {
         }
     }
 
-    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, and a key on each EC
-    /// curve from a fixed scalar.
+    /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, a key on each EC curve
+    /// from a fixed scalar, and an RSA key with a 2048-bit modulus.
     fn every_key_type() -> Vec<PublicKey> {
         let ed25519: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
         let mut p521 = [1; 66];
@@ -706,6 +777,13 @@ mod tests {
                 *p521::ecdsa::SigningKey::from_slice(&p521)
                     .unwrap()
                     .verifying_key(),
+            ),
+            PublicKey::Rsa(
+                rsa::PublicKey::new(
+                    rsa::BoxedUint::from_be_slice_vartime(&crate::keys::test_rsa::modulus(2048)),
+                    rsa::BoxedUint::from(65_537u64),
+                )
+                .unwrap(),
             ),
         ]
     }
@@ -957,10 +1035,240 @@ mod tests {
         }
     }
 
-    /// RFC 7515 A.3 (ES256) and A.4 (ES512): each JWS verifies under its JWK's public key.
+    /// RFC 7515 A.2.1's RSA key's modulus, as the RFC prints it, a line to a string.
+    const RFC7515_A2_N: &str = concat!(
+        "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddx",
+        "HmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMs",
+        "D1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSH",
+        "SXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdV",
+        "MTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8",
+        "NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ",
+    );
+
+    /// RFC 7515 A.2.1's JWS, in the JWS Compact Serialization, a printed line to a string.
+    const RFC7515_A2_JWS: &str = concat!(
+        "eyJhbGciOiJSUzI1NiJ9",
+        ".",
+        "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFt",
+        "cGxlLmNvbS9pc19yb290Ijp0cnVlfQ",
+        ".",
+        "cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7",
+        "AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4",
+        "BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K",
+        "0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqv",
+        "hJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrB",
+        "p0igcN_IoypGlUPQGe77Rw",
+    );
+
+    /// RFC 7520 §3.4's RSA key, Figure 4: its modulus and private exponent and primes, as
+    /// the RFC prints them, a line to a string. Its exponent is 65537 (`AQAB`).
+    const RFC7520_N: &str = concat!(
+        "n4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8_KuKPEHLd4rHVTeT",
+        "-O-XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz_AJmSCpMaJMRBSFKrKb2wqV",
+        "wGU_NsYOYL-QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj-",
+        "oBHqFEHYpPe7Tpe-OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde",
+        "3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3-tVTU4fg_3L_vniUFAKwuC",
+        "LqKnS2BYwdq_mzSnbLY7h_qixoR7jig3__kRhuaxwUkRz5iaiQkqgc5g",
+        "HdrNP5zw",
+    );
+    const RFC7520_D: &str = concat!(
+        "bWUC9B-EFRIo8kpGfh0ZuyGPvMNKvYWNtB_ikiH9k20eT-O1q_I78e",
+        "iZkpXxXQ0UTEs2LsNRS-8uJbvQ-A1irkwMSMkK1J3XTGgdrhCku9gRld",
+        "Y7sNA_AKZGh-Q661_42rINLRCe8W-nZ34ui_qOfkLnK9QWDDqpaIsA-b",
+        "MwWWSDFu2MUBYwkHTMEzLYGqOe04noqeq1hExBTHBOBdkMXiuFhUq1BU",
+        "6l-DqEiWxqg82sXt2h-LMnT3046AOYJoRioz75tSUQfGCshWTBnP5uDj",
+        "d18kKhyv07lhfSJdrPdM5Plyl21hsFf4L_mHCuoFau7gdsPfHPxxjVOc",
+        "OpBrQzwQ",
+    );
+    const RFC7520_P: &str = concat!(
+        "3Slxg_DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex_fp7AZ_9nR",
+        "aO7HX_-SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr_WCsmG",
+        "peNqQnev1T7IyEsnh8UMt-n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8",
+        "bUq0k",
+    );
+    const RFC7520_Q: &str = concat!(
+        "uKE2dh-cTf6ERF4k4e_jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT",
+        "8bR_cu0Dm1MZwWmtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7an",
+        "V5UzhM1iZ7z4yMkuUwFWoBvyY898EXvRD-hdqRxHlSqAZ192zB3pVFJ0",
+        "s7pFc",
+    );
+
+    /// RFC 7520 §4's payload, base64url-encoded: Figure 8.
+    const RFC7520_PAYLOAD: &str = concat!(
+        "SXTigJlzIGEgZGFuZ2Vyb3VzIGJ1c2luZXNzLCBGcm9kbywgZ29pbmcgb3V0IH",
+        "lvdXIgZG9vci4gWW91IHN0ZXAgb250byB0aGUgcm9hZCwgYW5kIGlmIHlvdSBk",
+        "b24ndCBrZWVwIHlvdXIgZmVldCwgdGhlcmXigJlzIG5vIGtub3dpbmcgd2hlcm",
+        "UgeW91IG1pZ2h0IGJlIHN3ZXB0IG9mZiB0by4",
+    );
+
+    /// RFC 7520 §4.1's JWS Protected Header and JWS Signature (RS256), Figures 10 and 12.
+    const RFC7520_RS256_HEADER: &str = concat!(
+        "eyJhbGciOiJSUzI1NiIsImtpZCI6ImJpbGJvLmJhZ2dpbnNAaG9iYml0b24uZX",
+        "hhbXBsZSJ9",
+    );
+    const RFC7520_RS256_SIGNATURE: &str = concat!(
+        "MRjdkly7_-oTPTS3AXP41iQIGKa80A0ZmTuV5MEaHoxnW2e5CZ5NlKtainoFmK",
+        "ZopdHM1O2U4mwzJdQx996ivp83xuglII7PNDi84wnB-BDkoBwA78185hX-Es4J",
+        "IwmDLJK3lfWRa-XtL0RnltuYv746iYTh_qHRD68BNt1uSNCrUCTJDt5aAE6x8w",
+        "W1Kt9eRo4QPocSadnHXFxnt8Is9UzpERV0ePPQdLuW3IS_de3xyIrDaLGdjluP",
+        "xUAhb6L2aXic1U12podGU0KLUQSE_oI-ZnmKJ3F4uOZDnd6QZWJushZ41Axf_f",
+        "cIe8u9ipH84ogoree7vjbU5y18kDquDg",
+    );
+
+    /// RFC 7520 §4.2's JWS Protected Header and JWS Signature (PS384), Figures 17 and 19.
+    const RFC7520_PS384_HEADER: &str = concat!(
+        "eyJhbGciOiJQUzM4NCIsImtpZCI6ImJpbGJvLmJhZ2dpbnNAaG9iYml0b24uZX",
+        "hhbXBsZSJ9",
+    );
+    const RFC7520_PS384_SIGNATURE: &str = concat!(
+        "cu22eBqkYDKgIlTpzDXGvaFfz6WGoz7fUDcfT0kkOy42miAh2qyBzk1xEsnk2I",
+        "pN6-tPid6VrklHkqsGqDqHCdP6O8TTB5dDDItllVo6_1OLPpcbUrhiUSMxbbXU",
+        "vdvWXzg-UD8biiReQFlfz28zGWVsdiNAUf8ZnyPEgVFn442ZdNqiVJRmBqrYRX",
+        "e8P_ijQ7p8Vdz0TTrxUeT3lm8d9shnr2lfJT8ImUjvAA2Xez2Mlp8cBE5awDzT",
+        "0qI0n6uiP1aCN_2_jLAeQTlqRHtfa64QQSUmFAAjVKPbByi7xho0uTOcbH510a",
+        "6GYmJUAfmWjwZ6oD4ifKo8DYM-X72Eaw",
+    );
+
+    /// A big-endian integer from its base64url octets.
+    fn uint(text: &str) -> rsa::BoxedUint {
+        rsa::BoxedUint::from_be_slice_vartime(&URL_SAFE_NO_PAD.decode(text).unwrap())
+    }
+
+    /// RFC 7520 §3.4's private key, which `rsa` checks: its primes' product is its
+    /// modulus.
+    fn rfc7520_private_key() -> rsa::PrivateKey {
+        rsa::PrivateKey::from_components(
+            uint(RFC7520_N),
+            uint("AQAB"),
+            uint(RFC7520_D),
+            vec![uint(RFC7520_P), uint(RFC7520_Q)],
+        )
+        .unwrap()
+    }
+
+    /// A salt source for RSASSA-PSS signatures that gives the same octets on every run,
+    /// SHA-512 over a counter, so that a test's signatures are fixed. Not unpredictable,
+    /// which PSS asks of a signer's salt, and so for tests alone.
+    struct FixedSalt {
+        counter: u64,
+        block: Vec<u8>,
+    }
+
+    impl FixedSalt {
+        fn new() -> Self {
+            FixedSalt {
+                counter: 0,
+                block: Vec::new(),
+            }
+        }
+    }
+
+    impl rand_core::TryRng for FixedSalt {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut octets = [0; 4];
+            self.try_fill_bytes(&mut octets)?;
+            Ok(u32::from_le_bytes(octets))
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut octets = [0; 8];
+            self.try_fill_bytes(&mut octets)?;
+            Ok(u64::from_le_bytes(octets))
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            use sha2::Digest as _;
+            for octet in dst {
+                if self.block.is_empty() {
+                    self.block = Sha512::digest(self.counter.to_be_bytes()).to_vec();
+                    self.counter += 1;
+                }
+                *octet = self.block.pop().unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    impl rand_core::TryCryptoRng for FixedSalt {}
+
+    /// A signature over `message` under `algorithm` with RFC 7520 §3.4's key, by `rsa`'s
+    /// signing, which the fixture generator uses (vcrd-core/tests/fixtures.rs). A PSS
+    /// signature's salt is `salt_length` octets, or the hash's output length.
+    fn rsa_sign(algorithm: &str, message: &[u8], salt_length: Option<usize>) -> Vec<u8> {
+        use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _, Signer as _};
+        let key = rfc7520_private_key();
+        let pss = |hash_length| salt_length.unwrap_or(hash_length);
+        let mut salt = FixedSalt::new();
+        match algorithm {
+            "RS256" => rsa::pkcs1v15::SigningKey::<Sha256>::new(key)
+                .sign(message)
+                .to_vec(),
+            "RS384" => rsa::pkcs1v15::SigningKey::<Sha384>::new(key)
+                .sign(message)
+                .to_vec(),
+            "RS512" => rsa::pkcs1v15::SigningKey::<Sha512>::new(key)
+                .sign(message)
+                .to_vec(),
+            "PS256" => rsa::pss::SigningKey::<Sha256>::new_with_salt_len(key, pss(32))
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            "PS384" => rsa::pss::SigningKey::<Sha384>::new_with_salt_len(key, pss(48))
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            "PS512" => rsa::pss::SigningKey::<Sha512>::new_with_salt_len(key, pss(64))
+                .sign_with_rng(&mut salt, message)
+                .to_vec(),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// RFC 7520 §3.4's public key.
+    fn rfc7520_key() -> PublicKey {
+        PublicKey::Rsa(rfc7520_private_key().to_public_key())
+    }
+
+    /// RFC 7520 §4.1 (RS256) and §4.2 (PS384), with §3.4's key: each JWS verifies. And
+    /// RSASSA-PKCS1-v1_5 is deterministic, so `rsa`'s signing, which the fixture generator
+    /// uses, gives §4.1's signature exactly. PSS's salt is random, so §4.2's can only be
+    /// verified.
+    #[test]
+    fn rfc7520_known_answers() {
+        let key = rfc7520_key();
+        for (algorithm, header, signature) in [
+            ("RS256", RFC7520_RS256_HEADER, RFC7520_RS256_SIGNATURE),
+            ("PS384", RFC7520_PS384_HEADER, RFC7520_PS384_SIGNATURE),
+        ] {
+            let signing_input = format!("{header}.{RFC7520_PAYLOAD}");
+            let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+            let (outcome, findings) = verify_bytes(
+                algorithm,
+                signing_input.as_bytes(),
+                &signature,
+                &key,
+                &no_policy(),
+            );
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+            if algorithm == "RS256" {
+                assert_eq!(
+                    rsa_sign(algorithm, signing_input.as_bytes(), None),
+                    signature
+                );
+            }
+        }
+    }
+
+    /// RFC 7515 A.2 (RS256), A.3 (ES256) and A.4 (ES512): each JWS verifies under its JWK's
+    /// public key.
     #[test]
     fn rfc7515_known_answers() {
+        let rs256 = format!(r#"{{"kty":"RSA","n":"{RFC7515_A2_N}","e":"AQAB"}}"#);
         for (jwk, jws) in [
+            (rs256.as_str(), RFC7515_A2_JWS),
             (
                 r#"{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#,
                 "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q",
@@ -970,10 +1278,13 @@ mod tests {
                 "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZA.AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZqwqT2SI-KGDKB34XO0aw_7XdtAG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8KpEHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn",
             ),
         ] {
-            let key = crate::keys::Jwk::parse(&crate::Json::parse(jwk.as_bytes()).unwrap())
-                .unwrap()
-                .key
-                .unwrap();
+            let key = crate::keys::Jwk::parse(
+                &crate::Json::parse(jwk.as_bytes()).unwrap(),
+                &crate::Limits::default(),
+            )
+            .unwrap()
+            .key
+            .unwrap();
             let (signing_input, signature) = jws.rsplit_once('.').unwrap();
             let header = signing_input.split('.').next().unwrap();
             let header: serde_json::Value =
@@ -1071,7 +1382,7 @@ mod tests {
                     .to_der()
                     .as_bytes()
                     .to_vec(),
-                PublicKey::Ed25519(_) => panic!("{algorithm}"),
+                PublicKey::Ed25519(_) | PublicKey::Rsa(_) => panic!("{algorithm}"),
             };
             let mut lengths: Vec<usize> = ECDSA_ALGORITHMS.iter().map(|(_, l)| 2 * l).collect();
             lengths.extend([2 * length - 1, 2 * length + 1, 64 + 1]);
@@ -1094,6 +1405,81 @@ mod tests {
                     ),
                     "{algorithm}: {finding:?}"
                 );
+            }
+        }
+    }
+
+    /// The RSA algorithms: RSASSA-PKCS1-v1_5 and RSASSA-PSS, each with SHA-256, SHA-384
+    /// and SHA-512 (RFC 7518 §3.3, §3.5).
+    const RSA_ALGORITHMS: [&str; 6] = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+
+    /// An RSA key with a [`test_rsa::modulus`] `bits` long and the exponent 65537, and the
+    /// modulus's octets.
+    fn rsa_key_of_length(bits: usize) -> (PublicKey, Vec<u8>) {
+        let n = crate::keys::test_rsa::modulus(bits);
+        let key = rsa::PublicKey::new(
+            rsa::BoxedUint::from_be_slice_vartime(&n),
+            rsa::BoxedUint::from(65_537u64),
+        )
+        .unwrap();
+        (PublicKey::Rsa(key), n)
+    }
+
+    /// RFC 8017 §8.1.2 and §8.2.2, steps 1 and 2: an RSA signature is k octets, k the
+    /// modulus's length in octets, and as an integer it is less than the modulus n. Any
+    /// other length is `verify.signature_length`, with no proof. k octets not less than n
+    /// are `verify.signature_scalar_out_of_range`, RFC 8017 §5.2.2's "signature
+    /// representative out of range". Less than n, the signature is checked, and these are
+    /// `verify.signature_invalid`. For every RS and PS algorithm, under moduli whose length
+    /// is a whole number of octets and one whose length is not.
+    #[test]
+    fn checks_an_rsa_signatures_length_and_range() {
+        for bits in [2048, 2049, 3072, 4096] {
+            let (key, n) = rsa_key_of_length(bits);
+            let k = n.len();
+            let mut one = vec![0; k];
+            *one.last_mut().unwrap() = 1;
+            for algorithm in RSA_ALGORITHMS {
+                let check = |signature: &[u8]| {
+                    verify_bytes(
+                        algorithm,
+                        SIGNING_INPUT.as_bytes(),
+                        signature,
+                        &key,
+                        &no_policy(),
+                    )
+                };
+                for length in [0, 64, k - 1, k + 1] {
+                    let (outcome, findings) = check(&vec![1; length]);
+                    let case = format!("{algorithm} {bits} bits, {length} octets");
+                    assert!(matches!(outcome, ProofOutcome::NotAttempted), "{case}");
+                    let [finding] = findings.as_slice() else {
+                        panic!("{case}: {findings:?}")
+                    };
+                    assert!(
+                        matches!(
+                            finding.detail,
+                            FindingDetail::SignatureLength { algorithm: named, expected, found }
+                                if named == algorithm && expected == k && found == length
+                        ),
+                        "{case}: {finding:?}"
+                    );
+                }
+                for (case, signature, expected) in [
+                    ("n", n.clone(), "verify.signature_scalar_out_of_range"),
+                    (
+                        "all ones",
+                        vec![0xff; k],
+                        "verify.signature_scalar_out_of_range",
+                    ),
+                    ("n − 1", minus(&n, &one), "verify.signature_invalid"),
+                    ("zero", vec![0; k], "verify.signature_invalid"),
+                ] {
+                    let (outcome, findings) = check(&signature);
+                    let case = format!("{algorithm} {bits} bits, {case}");
+                    assert!(matches!(outcome, ProofOutcome::Incorrect), "{case}");
+                    assert_eq!(error_codes(&findings), [expected], "{case}");
+                }
             }
         }
     }
@@ -1130,6 +1516,80 @@ mod tests {
                     "{algorithm} {i}"
                 );
                 assert_eq!(error_codes(&findings), [expected], "{algorithm} {i}");
+            }
+        }
+    }
+
+    /// Any one octet of the signing input or the signature changed makes an RS or PS
+    /// proof incorrect: `verify.signature_scalar_out_of_range` where the change makes the
+    /// signature not less than the modulus (RFC 8017 §5.2.2), `verify.signature_invalid`
+    /// otherwise. With RFC 7520 §3.4's key, over A.5's signing input.
+    #[test]
+    fn rejects_an_rsa_signature_with_any_octet_changed() {
+        use rsa::traits::PublicKeyParts as _;
+        let key = rfc7520_key();
+        let n = rfc7520_private_key().to_public_key().n_bytes().to_vec();
+        let input = SIGNING_INPUT.as_bytes();
+        let changed = |bytes: &[u8], i: usize| {
+            let mut bytes = bytes.to_vec();
+            bytes[i] ^= 1;
+            bytes
+        };
+        for algorithm in RSA_ALGORITHMS {
+            let signature = rsa_sign(algorithm, input, None);
+            // Of one length, so that the two compare as the integers do.
+            assert_eq!(signature.len(), n.len(), "{algorithm}");
+            let (outcome, findings) =
+                verify_bytes(algorithm, input, &signature, &key, &no_policy());
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+            let mut cases: Vec<(Vec<u8>, Vec<u8>)> = (0..input.len())
+                .map(|i| (changed(input, i), signature.clone()))
+                .collect();
+            cases.extend((0..signature.len()).map(|i| (input.to_vec(), changed(&signature, i))));
+            for (i, (input, signature)) in cases.iter().enumerate() {
+                let expected = if *signature < n {
+                    "verify.signature_invalid"
+                } else {
+                    "verify.signature_scalar_out_of_range"
+                };
+                let (outcome, findings) =
+                    verify_bytes(algorithm, input, signature, &key, &no_policy());
+                assert!(
+                    matches!(outcome, ProofOutcome::Incorrect),
+                    "{algorithm} {i}"
+                );
+                assert_eq!(error_codes(&findings), [expected], "{algorithm} {i}");
+            }
+        }
+    }
+
+    /// RFC 7518 §3.5: PS256, PS384 and PS512's salt is as long as the hash's output. A PSS
+    /// signature with a salt of any other length is `verify.signature_invalid`; a finding
+    /// of its own is a potential future feature (DEVELOPMENT-PLAN.md, milestone 2, decided
+    /// 2026-12-01).
+    #[test]
+    fn a_pss_salt_is_as_long_as_the_hash() {
+        let key = rfc7520_key();
+        let input = SIGNING_INPUT.as_bytes();
+        for (algorithm, hash_length) in [("PS256", 32), ("PS384", 48), ("PS512", 64)] {
+            for salt_length in [0, 20, 32, 48, 64] {
+                let signature = rsa_sign(algorithm, input, Some(salt_length));
+                let (outcome, findings) =
+                    verify_bytes(algorithm, input, &signature, &key, &no_policy());
+                let case = format!("{algorithm} salt {salt_length}");
+                if salt_length == hash_length {
+                    assert!(matches!(outcome, ProofOutcome::Correct { .. }), "{case}");
+                } else {
+                    assert!(matches!(outcome, ProofOutcome::Incorrect), "{case}");
+                    assert_eq!(
+                        error_codes(&findings),
+                        ["verify.signature_invalid"],
+                        "{case}"
+                    );
+                }
             }
         }
     }

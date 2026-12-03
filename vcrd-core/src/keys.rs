@@ -5,7 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 
-use crate::context::KeyPolicy;
+use crate::context::{KeyPolicy, Limits};
 use crate::document::{EmbeddedKey, KeyHints};
 use crate::finding::{
     Attribution, DidKeyProblem, Finding, FindingDetail, JwkProblem, KeyRef, MemberExclusion,
@@ -27,6 +27,8 @@ pub enum PublicKey {
     P384(p384::ecdsa::VerifyingKey),
     /// A P-521 key, ES512's.
     P521(p521::ecdsa::VerifyingKey),
+    /// An RSA key, RS256 to RS512's and PS256 to PS512's (RFC 7518 §3.3, §3.5).
+    Rsa(rsa::PublicKey),
 }
 
 impl PublicKey {
@@ -44,6 +46,7 @@ impl PublicKey {
             PublicKey::P256(key) => ec_jwk("P-256", key.to_sec1_point(false).as_bytes()),
             PublicKey::P384(key) => ec_jwk("P-384", key.to_sec1_point(false).as_bytes()),
             PublicKey::P521(key) => ec_jwk("P-521", key.to_sec1_point(false).as_bytes()),
+            PublicKey::Rsa(key) => rsa_jwk(key),
         }
     }
 
@@ -52,18 +55,16 @@ impl PublicKey {
         self.jwk().thumbprint()
     }
 
-    /// Its type, as a JWK names it: `kty`, and `crv`.
+    /// Its type, as a JWK names it: `kty`, and `crv` where it has one.
     pub fn key_type(&self) -> KeyType<'static> {
         let (kty, crv) = match self {
-            PublicKey::Ed25519(_) => ("OKP", "Ed25519"),
-            PublicKey::P256(_) => ("EC", "P-256"),
-            PublicKey::P384(_) => ("EC", "P-384"),
-            PublicKey::P521(_) => ("EC", "P-521"),
+            PublicKey::Ed25519(_) => ("OKP", Some("Ed25519")),
+            PublicKey::P256(_) => ("EC", Some("P-256")),
+            PublicKey::P384(_) => ("EC", Some("P-384")),
+            PublicKey::P521(_) => ("EC", Some("P-521")),
+            PublicKey::Rsa(_) => ("RSA", None),
         };
-        KeyType {
-            kty,
-            crv: Some(crv),
-        }
+        KeyType { kty, crv }
     }
 
     /// Which of its type's weak-key criteria it meets, if any (ARCHITECTURE §8, "Weak
@@ -76,7 +77,49 @@ impl PublicKey {
             // encoding vcrd decodes can hold: a JWK has no coordinates for it, and a
             // `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length.
             PublicKey::P256(_) | PublicKey::P384(_) | PublicKey::P521(_) => None,
+            // RFC 7518 §3.3 and §3.5: "A key of size 2048 bits or larger MUST be used".
+            // `rsa` refuses an even or out-of-range exponent itself (ARCHITECTURE §8).
+            PublicKey::Rsa(key) => {
+                use rsa::traits::PublicKeyParts as _;
+                let bits = key.n().bit_width_vartime() as usize;
+                (bits < RSA_MINIMUM_MODULUS_BITS).then_some(WeakKeyCriterion::ModulusTooShort {
+                    bits,
+                    minimum: RSA_MINIMUM_MODULUS_BITS,
+                })
+            }
         }
+    }
+}
+
+/// The shortest modulus RFC 7518 §3.3 and §3.5 allow an RSA key, in bits.
+const RSA_MINIMUM_MODULUS_BITS: usize = 2048;
+
+/// Why vcrd cannot use a key it reads (ARCHITECTURE §8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// A key type, or a parameter, vcrd does not verify with: a curve such as
+    /// `secp256k1`, or an RSA exponent above 2^33 − 1, which RFC 8017 §3.1 allows and
+    /// `rsa` refuses.
+    Unsupported,
+    /// An RSA modulus `bits` long, longer than `Limits::max_rsa_modulus_bits`
+    /// (ARCHITECTURE §10 [Q4]).
+    TooLarge { bits: usize, limit: usize },
+}
+
+/// An RSA key as a JWK: its required members (RFC 7518 §6.3.1), each a Base64urlUInt, a
+/// big-endian integer in the fewest octets (RFC 7518 §2).
+fn rsa_jwk(key: &rsa::PublicKey) -> PublicJwk {
+    use rsa::traits::PublicKeyParts as _;
+    let uint = |bytes: Box<[u8]>| {
+        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+        URL_SAFE_NO_PAD.encode(bytes.get(first..).unwrap_or_default())
+    };
+    PublicJwk {
+        members: vec![
+            ("e", uint(key.e_bytes())),
+            ("kty", "RSA".to_owned()),
+            ("n", uint(key.n_bytes())),
+        ],
     }
 }
 
@@ -167,9 +210,10 @@ pub struct Jwk {
     /// The RFC 7638 thumbprint, base64url-encoded, by which it is compared with the
     /// key resolution establishes (ARCHITECTURE §8).
     pub thumbprint: String,
-    /// The key, when vcrd can use it: an Ed25519 key (RFC 8037 §2), or an EC key on
-    /// P-256, P-384 or P-521 (RFC 7518 §6.2.1).
-    pub key: Option<PublicKey>,
+    /// The key, when vcrd can use it: an Ed25519 key (RFC 8037 §2), an EC key on P-256,
+    /// P-384 or P-521 (RFC 7518 §6.2.1), or an RSA key (RFC 7518 §6.3.1); otherwise why
+    /// not.
+    pub key: Result<PublicKey, Unusable>,
 }
 
 /// For each key type, the members it requires, which are the members its RFC 7638
@@ -186,9 +230,9 @@ const REQUIRED_MEMBERS: &[(&str, &[&str])] = &[
 pub(crate) const PRIVATE_MEMBERS: &[&str] = &["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
 impl Jwk {
-    /// Reads a JWK's public members. Whether it also carries private ones is
-    /// inspect's question, or the key set's ([`PRIVATE_MEMBERS`]).
-    pub(crate) fn parse(json: &Json) -> Result<Jwk, JwkProblem> {
+    /// Reads a JWK's public members, under `limits`. Whether it also carries private ones
+    /// is inspect's question, or the key set's ([`PRIVATE_MEMBERS`]).
+    pub(crate) fn parse(json: &Json, limits: &Limits) -> Result<Jwk, JwkProblem> {
         if json.members().is_none() {
             return Err(JwkProblem::NotObject);
         }
@@ -218,22 +262,56 @@ impl Jwk {
         let key = match (kty, json.get("crv").and_then(Json::as_str)) {
             ("OKP", Some("Ed25519")) => {
                 let x = json.get("x").and_then(Json::as_str).unwrap_or_default();
-                Some(ed25519_jwk(x).ok_or(JwkProblem::KeyInvalid)?)
+                Ok(ed25519_jwk(x).ok_or(JwkProblem::KeyInvalid)?)
             }
             ("EC", Some(crv)) => match EC_CURVES.iter().find(|(c, _, _)| *c == crv) {
                 Some(&(crv, _, length)) => {
-                    Some(ec_jwk_key(crv, length, json).ok_or(JwkProblem::KeyInvalid)?)
+                    Ok(ec_jwk_key(crv, length, json).ok_or(JwkProblem::KeyInvalid)?)
                 }
                 // A curve vcrd does not verify, such as secp256k1: refused by type.
-                None => None,
+                None => Err(Unusable::Unsupported),
             },
-            _ => None,
+            ("RSA", _) => rsa_jwk_key(json, limits.max_rsa_modulus_bits)?,
+            _ => Err(Unusable::Unsupported),
         };
         Ok(Jwk {
             thumbprint: public.thumbprint(),
             public,
             key,
         })
+    }
+}
+
+/// An RSA key's `n` and `e`: each a Base64urlUInt, strict base64url of a positive integer
+/// in the fewest octets (RFC 7518 §2, §6.3.1.1–6.3.1.2), so that one key has one
+/// thumbprint, and together a public key RFC 8017 §3.1 allows. A modulus longer than
+/// `limit` bits is not built: `rsa`'s arithmetic, from the Montgomery parameters it
+/// computes for the key on, grows with it (ARCHITECTURE §10 [Q4]). `rsa` refuses an
+/// exponent above 2^33 − 1, which RFC 8017 allows.
+fn rsa_jwk_key(json: &Json, limit: usize) -> Result<Result<PublicKey, Unusable>, JwkProblem> {
+    let uint = |name| {
+        let bytes = URL_SAFE_NO_PAD.decode(json.get(name)?.as_str()?).ok()?;
+        let first = *bytes.first()?;
+        (first != 0).then_some((bytes, first))
+    };
+    let (Some((n, first)), Some((e, _))) = (uint("n"), uint("e")) else {
+        return Err(JwkProblem::KeyInvalid);
+    };
+    let bits = n.len() * 8 - first.leading_zeros() as usize;
+    if bits > limit {
+        return Ok(Err(Unusable::TooLarge { bits, limit }));
+    }
+    // Neither of `rsa`'s own bounds applies: a short modulus is read, to be reported weak
+    // (`PublicKey::weakness`), and the limit is the caller's.
+    let key = rsa::PublicKey::new_with_size_limits(
+        rsa::BoxedUint::from_be_slice_vartime(&n),
+        rsa::BoxedUint::from_be_slice_vartime(&e),
+        0..=limit,
+    );
+    match key {
+        Ok(key) => Ok(Ok(PublicKey::Rsa(key))),
+        Err(rsa::Error::PublicExponentTooLarge) => Ok(Err(Unusable::Unsupported)),
+        Err(_) => Err(JwkProblem::KeyInvalid),
     }
 }
 
@@ -339,6 +417,9 @@ impl KeyReport {
 pub enum Refusal {
     /// A weak key (ARCHITECTURE §8, "Weak keys").
     WeakKey,
+    /// An RSA key whose modulus is longer than the caller's limit, `Limits::
+    /// max_rsa_modulus_bits` (ARCHITECTURE §10 [Q4]).
+    TooLarge,
     /// A key-agreement key, which no verifier may use for a signature (RFC 8037 §3.2).
     NotForSigning,
     /// A key of a type vcrd cannot use.
@@ -982,7 +1063,7 @@ fn member_report(member: &KeySetMember, show_secrets: bool) -> KeyReport {
 /// The member's key, when vcrd can use it.
 fn member_key(member: &KeySetMember) -> Option<PublicKey> {
     match &member.key {
-        MemberKey::Public(jwk) => jwk.key.clone(),
+        MemberKey::Public(jwk) => jwk.key.clone().ok(),
         MemberKey::Symmetric { .. } => None,
     }
 }
@@ -1096,23 +1177,38 @@ fn admit(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>)
     let Some(criterion) = key.as_ref().and_then(PublicKey::weakness) else {
         return ProofKey::new(report, key);
     };
-    let mut admitted = ProofKey::new(
+    refuse(
+        resolution,
+        report,
+        Refusal::WeakKey,
+        Attribution::Input,
+        |key| FindingDetail::WeakKey { key, criterion },
+    )
+}
+
+/// A key refused for a property of its own, with no proof, and the finding that says why:
+/// an error, which the runner makes a warning when the key does not decide.
+fn refuse(
+    resolution: &mut Resolution,
+    report: KeyReport,
+    refusal: Refusal,
+    attribution: Attribution,
+    detail: impl FnOnce(Box<KeyRef>) -> FindingDetail,
+) -> ProofKey {
+    let mut refused = ProofKey::new(
         KeyReport {
-            refused: Some(Refusal::WeakKey),
+            refused: Some(refusal),
             ..report
         },
         None,
     );
-    admitted.refusals.push(resolution.findings.len());
+    refused.refusals.push(resolution.findings.len());
     resolution.findings.push(Finding::error(
         Phase::Verify,
-        Attribution::Input,
-        FindingDetail::WeakKey {
-            key: admitted.report.reference(),
-            criterion,
-        },
+        attribution,
+        detail(refused.report.reference()),
     ));
-    admitted
+    refused
 }
 
 /// Records the embedded key (ARCHITECTURE §8): one key with the issuer key when their
@@ -1123,10 +1219,7 @@ fn compare_embedded(embedded: &EmbeddedKey, resolution: &mut Resolution) {
         location: Some(embedded.location),
         thumbprint: Some(embedded.jwk.thumbprint.clone()),
         jwk: Some(embedded.jwk.public.clone()),
-        refused: embedded
-            .jwk
-            .key
-            .is_none()
+        refused: (embedded.jwk.key == Err(Unusable::Unsupported))
             .then_some(Refusal::TypeUnsupported),
         ..KeyReport::new(KeySource::CredentialEmbedded)
     };
@@ -1152,7 +1245,18 @@ fn compare_embedded(embedded: &EmbeddedKey, resolution: &mut Resolution) {
                     },
                 ));
             }
-            let admitted = admit(resolution, report, embedded.jwk.key.clone());
+            let admitted = match &embedded.jwk.key {
+                Ok(key) => admit(resolution, report, Some(key.clone())),
+                Err(Unusable::Unsupported) => ProofKey::new(report, None),
+                // The caller's limit, which the caller can raise (ARCHITECTURE §10 [Q4]).
+                &Err(Unusable::TooLarge { bits, limit }) => refuse(
+                    resolution,
+                    report,
+                    Refusal::TooLarge,
+                    Attribution::Policy,
+                    |key| FindingDetail::KeyTooLarge { key, bits, limit },
+                ),
+            };
             resolution.keys.push(admitted);
         }
     }
@@ -1311,6 +1415,33 @@ fn decode_did_key(identifier: &str) -> Result<DidKey, DidKeyProblem> {
         found: key.len(),
     })?;
     Ok(DidKey::Usable(PublicKey::Ed25519(ed25519_key(key)?)))
+}
+
+/// RSA keys for tests, of any length.
+#[cfg(test)]
+pub(crate) mod test_rsa {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    /// An odd integer exactly `bits` long, as a modulus. It is not a product of two
+    /// primes, but a public key's checks see only its length, that it is odd, and that the
+    /// exponent is less than it, and no proof is made with it.
+    pub(crate) fn modulus(bits: usize) -> Vec<u8> {
+        let mut n = vec![0; bits.div_ceil(8)];
+        n[0] = 1 << ((bits - 1) % 8);
+        *n.last_mut().unwrap() |= 1;
+        n
+    }
+
+    /// An RSA key as a JWK, with `n` and `e` as given.
+    pub(crate) fn jwk_text(n: &str, e: &str) -> String {
+        format!(r#"{{"kty": "RSA", "n": "{n}", "e": "{e}"}}"#)
+    }
+
+    /// An RSA key as a JWK, with a [`modulus`] `bits` long and the exponent 65537.
+    pub(crate) fn jwk_of_length(bits: usize) -> String {
+        jwk_text(&URL_SAFE_NO_PAD.encode(modulus(bits)), "AQAB")
+    }
 }
 
 #[cfg(test)]
@@ -1826,7 +1957,7 @@ mod tests {
             let coordinates = &uncompressed[1..];
             let (x, y) = coordinates.split_at(coordinates.len() / 2);
             let parsed = jwk(&ec_jwk_text(crv, x, y)).unwrap();
-            assert_eq!(parsed.key.as_ref(), Some(&key), "{crv}");
+            assert_eq!(parsed.key.as_ref(), Ok(&key), "{crv}");
             assert_eq!(Some(&parsed.thumbprint), issuer.report.thumbprint.as_ref());
             assert_eq!(parsed.public, key.jwk(), "{crv}");
             assert_eq!(
@@ -1908,7 +2039,7 @@ mod tests {
         }
         // A curve vcrd does not verify is read, and refused by type.
         let secp256k1 = jwk(&ec_jwk_text("secp256k1", &[1; 32], &[2; 32])).unwrap();
-        assert_eq!(secp256k1.key, None);
+        assert_eq!(secp256k1.key, Err(Unusable::Unsupported));
     }
 
     /// Each way the did:key v0.9 decoding can fail is named: the multibase prefix
@@ -2050,10 +2181,11 @@ mod tests {
     }
 
     fn jwk(text: &str) -> Result<Jwk, JwkProblem> {
-        Jwk::parse(&Json::parse(text.as_bytes()).unwrap())
+        Jwk::parse(&Json::parse(text.as_bytes()).unwrap(), &Limits::default())
     }
 
-    /// RFC 7638 §3.1's example, whose `alg` and `kid` the thumbprint leaves out.
+    /// RFC 7638 §3.1's example, whose `alg` and `kid` the thumbprint leaves out. It is an
+    /// RSA key, which decodes, and which, as a key, gives the same JWK and thumbprint.
     #[test]
     fn jwk_thumbprint_matches_rfc7638_3_1() {
         let n = "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw";
@@ -2065,7 +2197,161 @@ mod tests {
             key.thumbprint,
             "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
         );
-        assert_eq!(key.key, None);
+        let decoded = key.key.clone().unwrap();
+        assert_eq!(
+            decoded.key_type(),
+            KeyType {
+                kty: "RSA",
+                crv: None
+            }
+        );
+        assert_eq!(decoded.jwk(), key.public);
+        assert_eq!(decoded.thumbprint(), key.thumbprint);
+        assert_eq!(decoded.weakness(), None);
+    }
+
+    /// An RSA key's `n` and `e` are each a Base64urlUInt: strict base64url of a positive
+    /// integer in the fewest octets (RFC 7518 §2, §6.3.1.1), so that one key has one
+    /// thumbprint. Together they are a public key RFC 8017 §3.1 allows: `n` odd, `e` odd,
+    /// at least 3 and less than `n`. An `e` above 2^33 − 1, which RFC 8017 allows and `rsa`
+    /// refuses, is read, and refused by type (DEVELOPMENT-PLAN.md, milestone 2, decided
+    /// 2026-12-01).
+    #[test]
+    fn reads_an_rsa_key_in_its_one_encoding_only() {
+        let n = URL_SAFE_NO_PAD.encode(test_rsa::modulus(2048));
+        let rsa = |n: &str, e: &str| jwk(&test_rsa::jwk_text(n, e));
+        let uint = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+        for e in ["AQAB", "Aw", "AQE"] {
+            assert!(rsa(&n, e).unwrap().key.is_ok(), "e {e}");
+        }
+        let leading_zero = uint(&[&[0][..], &test_rsa::modulus(2048)].concat());
+        let mut even = test_rsa::modulus(2048);
+        *even.last_mut().unwrap() &= 0xfe;
+        let invalid = [
+            ("n with a leading zero octet", leading_zero.as_str(), "AQAB"),
+            ("e with a leading zero octet", &n, "AAEAAQ"),
+            ("n empty", "", "AQAB"),
+            ("e empty", &n, ""),
+            ("n padded", &format!("{n}=="), "AQAB"),
+            ("e in the standard alphabet", &n, "AQ+B"),
+            ("e's last character with bits beyond the octets", &n, "AQF"),
+            ("n even", &uint(&even), "AQAB"),
+            ("e even", &n, "AQAA"),
+            ("e of 1", &n, "AQ"),
+            ("e not less than n", "AQE", "AQAB"),
+        ];
+        for (case, n, e) in invalid {
+            assert_eq!(rsa(n, e), Err(JwkProblem::KeyInvalid), "{case}");
+        }
+        // 2^33 + 1: odd, and above rsa's maximum.
+        let large_e = uint(&[2, 0, 0, 0, 1]);
+        assert_eq!(rsa(&n, &large_e).unwrap().key, Err(Unusable::Unsupported));
+    }
+
+    /// RFC 7518 §3.3 and §3.5 require a modulus of at least 2048 bits: a shorter one is
+    /// weak, and refused with `verify.weak_key` (ARCHITECTURE §10 [S1]). Shown for a header
+    /// `jwk`; a key set member's is checked when the set is read (`key_set.rs`), and vcrd
+    /// does not decode an `rsa-pub` `did:key`.
+    #[test]
+    fn an_rsa_modulus_under_2048_bits_is_weak() {
+        for bits in [1024, 2047, 2048, 4096] {
+            let resolution = embedding(None, &test_rsa::jwk_of_length(bits));
+            let [key] = resolution.keys.as_slice() else {
+                panic!("{bits}: {:?}", resolution.keys)
+            };
+            if bits >= 2048 {
+                assert!(key.key.is_some(), "{bits}");
+                assert_eq!(key.report.refused, None, "{bits}");
+                assert!(resolution.findings.is_empty(), "{bits}");
+                continue;
+            }
+            assert_eq!(
+                (key.key.as_ref(), key.report.refused),
+                (None, Some(Refusal::WeakKey)),
+                "{bits}"
+            );
+            let [finding] = resolution.findings.as_slice() else {
+                panic!("{bits}: {:?}", resolution.findings)
+            };
+            assert_eq!(
+                (finding.code, finding.attribution, finding.severity),
+                ("verify.weak_key", Attribution::Input, Severity::Error),
+                "{bits}"
+            );
+            let FindingDetail::WeakKey {
+                key: named,
+                criterion,
+            } = &finding.detail
+            else {
+                panic!("{bits}: {finding:?}")
+            };
+            assert_eq!(*named, key.report.reference(), "{bits}");
+            assert_eq!(
+                *criterion,
+                WeakKeyCriterion::ModulusTooShort {
+                    bits,
+                    minimum: 2048
+                }
+            );
+            assert_eq!(key.refusals, [0], "{bits}");
+        }
+    }
+
+    /// The caller's limit on an RSA modulus, `Limits::max_rsa_modulus_bits` (ARCHITECTURE
+    /// §10 [Q4]; DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01): a modulus at the
+    /// limit is read, and one over it is not built. As a header `jwk`, that key is refused,
+    /// with its thumbprint, and `verify.key_too_large`, attributed to caller policy.
+    /// Raising the limit admits it.
+    #[test]
+    fn an_rsa_modulus_over_the_callers_limit_is_refused() {
+        let limits = Limits::default();
+        let limit = limits.max_rsa_modulus_bits;
+        assert!(jwk(&test_rsa::jwk_of_length(limit)).unwrap().key.is_ok());
+        let over = jwk(&test_rsa::jwk_of_length(limit + 1)).unwrap();
+        assert_eq!(
+            over.key,
+            Err(Unusable::TooLarge {
+                bits: limit + 1,
+                limit
+            })
+        );
+        let raised = Limits {
+            max_rsa_modulus_bits: limit + 1,
+            ..limits
+        };
+        let text = test_rsa::jwk_of_length(limit + 1);
+        let admitted = Jwk::parse(&Json::parse(text.as_bytes()).unwrap(), &raised).unwrap();
+        assert!(admitted.key.is_ok());
+
+        let resolution = embedding(None, &text);
+        let [key] = resolution.keys.as_slice() else {
+            panic!("{:?}", resolution.keys)
+        };
+        assert_eq!(
+            (key.key.as_ref(), key.report.refused),
+            (None, Some(Refusal::TooLarge))
+        );
+        assert_eq!(key.report.thumbprint.as_ref(), Some(&over.thumbprint));
+        let [finding] = resolution.findings.as_slice() else {
+            panic!("{:?}", resolution.findings)
+        };
+        assert_eq!(
+            (finding.code, finding.attribution, finding.severity),
+            ("verify.key_too_large", Attribution::Policy, Severity::Error)
+        );
+        let FindingDetail::KeyTooLarge {
+            key: named,
+            bits,
+            limit: named_limit,
+        } = &finding.detail
+        else {
+            panic!("{finding:?}")
+        };
+        assert_eq!(
+            (named, *bits, *named_limit),
+            (&key.report.reference(), limit + 1, limit)
+        );
+        assert_eq!(key.refusals, [0]);
     }
 
     /// The same thumbprint whether the key arrives as a JWK or a `did:key`.
@@ -2105,10 +2391,15 @@ mod tests {
     }
 
     fn with_embedded(issuer: Option<String>, x: &str) -> Resolution {
-        let jwk = jwk(&format!(
-            r#"{{"kty": "OKP", "crv": "Ed25519", "x": "{x}"}}"#
-        ))
-        .unwrap();
+        embedding(
+            issuer,
+            &format!(r#"{{"kty": "OKP", "crv": "Ed25519", "x": "{x}"}}"#),
+        )
+    }
+
+    /// Resolution with the JWK `text` as the header's `jwk`, under the default limits.
+    fn embedding(issuer: Option<String>, text: &str) -> Resolution {
+        let jwk = jwk(text).unwrap();
         resolve(&KeyHints {
             issuer,
             kid: None,

@@ -207,6 +207,35 @@ fn two_different_keys_that_both_verify_prevent_success_whatever_the_opt_ins() {
     }
 }
 
+/// RS256 (RFC 7518 §3.3), with the key in a key set, as an issuer that signs with RSA
+/// publishes it: the member the header's `kid` names decides, and its proof is correct
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01). The issuer key vcrd cannot
+/// obtain is the one finding.
+#[test]
+fn an_rsa_key_from_the_key_set_decides() {
+    let out = verified("alg-rs256", &[], 0);
+    let proof = &out["proofs"][0];
+    assert_eq!(proof["algorithm"], "RS256", "{out}");
+    assert_eq!(proof["outcome"], "correct", "{out}");
+    let provenance = &proof["key_provenance"];
+    assert_eq!(provenance["deciding"], 0, "{out}");
+    let key = &provenance["keys"][0];
+    assert_eq!(provenance["keys"], json!([key]), "one key: {out}");
+    assert_eq!(key["kinds"], json!(["caller_supplied"]), "{out}");
+    assert_eq!(key["jwk"]["kty"], "RSA", "{out}");
+    assert_eq!(
+        key["members"],
+        json!([{"index": 0, "kid": header_kid(&out)}]),
+        "{out}"
+    );
+    assert!(codes(&out, "error").is_empty(), "{out}");
+    assert_eq!(
+        codes(&out, "warning"),
+        ["verify.issuer_key_not_obtained"],
+        "{out}"
+    );
+}
+
 /// In a `#[cfg(test)]` module so that the workspace's panic lints exempt it, as they do
 /// test functions (docs/reviews/milestone-0.md, gap 1).
 #[cfg(test)]

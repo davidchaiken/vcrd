@@ -984,6 +984,99 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   A.2.7's (r, s) for "sample" and "test", as `p256` and `p384` give A.2.5's and A.2.6's;
   `rfc6979_known_answers` in `suites/jws.rs` checks all six.
 
+**Decided 2026-12-01**, before slice 7 (RSA, with [S1] and [Q4]):
+
+- *The crate, revising 2026-11-13.* `rsa` 0.10.0, read on crates.io, RustSec and OSV on
+  2026-11-30: a stable release of 2026-11-08, after 0.10.0-rc.22, with `rust-version`
+  1.87, on `crypto-bigint` 0.7, `sha2` 0.11 and `digest` 0.11 as the curve crates are.
+  RustSec lists RUSTSEC-2023-0071, the Marvin attack, as patched in 0.10.0, and
+  GHSA-9c48-w39g-hm26 as fixed in 0.9.10; OSV lists nothing against `crypto-primes`. OSV
+  still shows the Marvin attack's GHSA aliases with no fix, and `rsa`'s `pkcs1v15` module
+  documentation still calls the crate vulnerable (RustCrypto/RSA issue #626); the attack
+  recovers a private key through timing, and vcrd performs no private-key operation. A
+  vcrd-core dependency, not optional, as `p256` is; `default-features = false` with
+  `pkcs1v15`, which RS256 needs, leaving out `std`, `getrandom` and `encoding` (`pkcs1`,
+  `pkcs8`, `spki` and PEM). As with `ecdsa` 0.17, "verification features only" cannot be
+  met: `PrivateKey`, PSS signing and key generation (`crypto-primes`) are compiled whatever
+  the features, and `pkcs1v15` brings PKCS #1 v1.5 signing too. Every dependency of `rsa`
+  but `crypto-primes` is already in the lockfile, so two crates are added, `rsa` and
+  `crypto-primes`. Counted in round (a): three lockfile entries, those two and `serdect`
+  0.4.3, which no build uses (`cargo tree --workspace --target all --all-features -i
+  serdect` prints nothing), as `testing_table` is not built; `cargo tree -d` finds no crate
+  in two versions; and `sha2`'s `zeroize` feature, which `rsa` turns on, reaches `digest`
+  and `block-buffer` for the whole build.
+- *[Q4]'s premise.* `rsa` 0.10's own bounds are 1024 to 8192 bits (`PublicKey::MIN_SIZE`
+  and `MAX_SIZE`), where 0.9's maximum was 4096. vcrd passes its own range to
+  `PublicKey::new_with_size_limits`, so neither bound applies: a key below 1024 bits
+  decodes, to be reported weak, and a raised limit may pass 8192. The default of 4096
+  stands.
+- *Keys.* `PublicKey` gains an RSA key. A JWK's `n` and `e` are Base64urlUInt: strict
+  base64url with no leading zero octet (RFC 7518 §2's minimum number of octets, and
+  §6.3.1.1), so that one key has one thumbprint; otherwise the key is invalid. An `e`
+  that is even, below 3 or not below `n` is invalid (RFC 8017 §3.1); one above 2^33 − 1,
+  which RFC 8017 allows and `rsa` refuses, is refused as unsupported, attributed to vcrd,
+  as a `secp256k1` key is. `rsa-pub` stays named only.
+- *Weak keys ([S1]).* `PublicKey::weakness` gains the RSA criterion, a modulus shorter
+  than 2048 bits (RFC 7518 §3.3 and §3.5), with the modulus's size and the minimum, for
+  every source as decided 2026-11-29.
+- *The limit ([Q4]).* `Limits::max_rsa_modulus_bits`, 4096 by default, checked from `n`'s
+  octets before `rsa` builds the key, so `Jwk::parse` takes the limits. A header `jwk`
+  over it is refused (`too_large`), with `verify.key_too_large {key, bits, limit}`,
+  attributed to caller policy: an error when the key decides (exit 5) and a warning
+  otherwise, as `verify.weak_key` is. A key set member over it holds a value out of the
+  supported range, which RFC 7517 §5 says to ignore: `verify.key_set_member_ignored`, with
+  the modulus's size and the limit (decided 2026-11-18). No CLI flag, as for the other
+  limits; a core test raises it. Found in round (a): a refused embedded key never decides,
+  so for a header `jwk` the finding is a warning; exit 5 comes through the key set, where
+  the member ignored leaves `verify.caller_key_not_found`, attributed to caller policy.
+- *Algorithms.* RS256, RS384 and RS512 with `rsa`'s `pkcs1v15::VerifyingKey`; PS256, PS384
+  and PS512 with `pss::VerifyingKey::new`, whose salt length is the hash's (RFC 7518 §3.5),
+  with MGF1 on the same hash; an arm of `Jws::verify`'s match for each. Before the crate is
+  called, a signature that is not k octets long, the modulus's length (RFC 8017 §8.1.2 and
+  §8.2.2, step 1), is `verify.signature_length`, and one not less than `n` as an integer is
+  `verify.signature_scalar_out_of_range` (RFC 8017 §5.2.2), its description widened again.
+  A PSS signature with another salt length is `verify.signature_invalid`; a finding of its
+  own is a potential future feature ("Deferred past the first release"). An RSA key serves
+  RS256 and PS256 alike, and only a key set member's `alg` binds it to one (RFC 8725
+  §3.1); ARCHITECTURE §8 says so.
+- *Fixtures,* with published keys rather than generated ones, since generation is slow in
+  debug builds and needs a seeded RNG: RFC 7520 §3.4's key for the six algorithms, and
+  RFC 9500's `testRSA1024` for the weak key. `alg-rs256.jwt` is a key set example, with
+  `alg-rs256.jwks.json`: an `https:` issuer, and the key as the set's one member, matched
+  by its `kid` (exit 0). It comes from vcrd-cli's generator, which gains `rsa` as a
+  dev-dependency (already a vcrd-core dependency), and has a launch configuration of its
+  own and a table in `docs/debugging.md`. `alg-rs384.jwt`, `alg-rs512.jwt`,
+  `alg-ps256.jwt`, `alg-ps384.jwt` and `alg-ps512.jwt` carry the key in the header `jwk`,
+  with an `https:` issuer, as `embedded-jwk-https-issuer.jwt` does, and pass with
+  `--allow-embedded-key`. `weak-key-rsa.jwt` carries its key the same way, correctly
+  signed. A refused embedded key never decides, even with the opt-in (ARCHITECTURE §8,
+  rule 2), so `verify.weak_key` is a warning there, beside
+  `verify.issuer_method_unsupported` (exit 6). Corrected in round (a): the design said
+  the weak key decides, with exit 4. Only an issuer key can make `verify.weak_key` an
+  error, and an RSA issuer key would need `rsa-pub` decoded. These come from
+  vcrd-core's generator, whose PSS signatures take a deterministic salt source, with
+  `rand_core` as a dev-dependency (already in the lockfile).
+- *Tests,* with expectations from rules: RFC 7515 A.2 and RFC 7520 §4.1–4.2 as known
+  answers; each algorithm through the generator; any one octet of the signing input or the
+  signature changed; signatures of k ± 1 octets, and one equal to `n`; another salt
+  length; the encodings and exponents refused; a 1024-bit key from each source, red first;
+  a 4096-bit modulus accepted and a 4097-bit one refused; the binding, with an RSA key
+  among every key type.
+- *Rounds:* (a) the crate, the keys and their decoding, the weak criterion, the limit and
+  the binding; (b) the algorithms, the signatures' checks, the known answers, RSA in both
+  generators, and the fixtures; (c) the records, citing `rsa` 0.10.0 by file and function,
+  as slice 6 cited `elliptic-curve`.
+- *Found in round (b).* The fetch tool quotes rfc-editor.org 125 characters at a time, too
+  few for a key or a signature, so the maintainer downloaded RFC 7515, RFC 7520 and
+  RFC 9500, and the tests and generators hold their values as the RFCs print them, a line
+  to a string. All of them check out: RFC 7515 A.2 and RFC 7520 §4.1–4.2 verify; `rsa`
+  accepts RFC 7520 §3.4's and RFC 9500's private keys, whose primes' product must be
+  their modulus; and signing RFC 7520 §4.1's input gives Figure 12's signature exactly.
+  RFC 9500 prints testRSA1024's components in hexadecimal as well as PEM, so no PEM is
+  decoded. Through the binary, the RS384 to PS512 fixtures pass with
+  `--allow-embedded-key` and exit 6 without it, and `weak-key-rsa.jwt` exits 6 either
+  way, with `verify.weak_key` a warning, as corrected in round (a).
+
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
 results for every row of ARCHITECTURE §8's key and proof table.
@@ -1281,6 +1374,13 @@ of REQUIREMENTS §15 over every standard now in scope.
 - **[Q5]**, revisiting `#[non_exhaustive]` on the result enums, which only bites once a
   breaking change is expensive, and **[Q6]**, typed finding detail for an implementation
   outside this repository, which waits for the first such implementation.
+- **A PSS signature made with another salt length**, as a finding of its own. RFC 7518
+  §3.5 fixes PSS's salt length at the hash's, and vcrd reports a PS256, PS384 or PS512
+  signature with any other salt length as `verify.signature_invalid` (milestone 2,
+  decided 2026-12-01). A finding that the signature verifies with another
+  salt length, from `rsa`'s `pss::VerifyingKey::new_with_auto_salt_len` after the fixed
+  check fails, would tell an issuer what to fix. `rsa` 0.10 does not return the length it
+  detects, so the finding could not say what it was.
 - Proof chains; any algorithm deferred in milestone 2; Windows CI; SBOM and reproducible
   builds; a CI differential job beyond the local harness; registration against the W3C
   test suites (REQUIREMENTS §14).
