@@ -1271,7 +1271,9 @@ change.
   measuring tool exists in the prototype (`vcrd measure`); what is missing is a corpus of
   credentials nobody on this project wrote. Hand-authored fixtures understate realistic
   sizes, and SD-JWT disclosure arrays and JSON-LD contexts will change both size and
-  depth (formerly REQUIREMENTS §16 item 19).
+  depth (formerly REQUIREMENTS §16 item 19). Until then, `Limits::max_rsa_modulus_bits`
+  stays at 4096 bits (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-03); 8192, `rsa`
+  0.10's own maximum, was considered and not taken.
 - **[T7] Decide the differential-testing harness mechanics** — a dedicated workspace
   crate, ad hoc scripts, or a separate CI job (REQUIREMENTS §11, which referred to this as
   an open item without a §16 entry).
