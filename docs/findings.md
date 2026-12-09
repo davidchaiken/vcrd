@@ -1082,7 +1082,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `{"parameter_invalid": name}`: `kid`, `alg` or `use` is not a string, or `key_ops`
     is not an array of strings;
   - `key_invalid`: the parameters do not decode to a key, such as an Ed25519 `x` that is
-    not a point, or an RSA `n` with a leading zero octet;
+    not a point, an RSA `n` with a leading zero octet, or an `oct` key's `k` that is not
+    strict base64url, with padding, stray trailing bits or the standard alphabet's `+`
+    and `/`, so that one key has one spelling;
   - `{"modulus_too_large": {"bits": b, "limit": l}}`: an RSA modulus `b` bits long, over
     the caller's limit `l`, 4096 bits by default, which vcrd does not build.
 - **Standard.** [RFC 7517] §5: an implementation should ignore a member whose `kty` it
@@ -1143,13 +1145,22 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** One key appears in two or more members of the key set passed with
   `--key-set`. The key is listed once in `key_provenance.keys`, with every member holding
   it. Reported once per verify, before the proof's findings, whatever `--key-set-checks`
-  says: it is confusing, not wrong.
+  says: it is confusing, not wrong. `oct` members hold one key under an HMAC algorithm
+  when HMAC makes their keys one, though their `k` differ: a `k` and the same `k` with
+  zero octets appended, up to the hash's block of 64 octets for SHA-256 and 128 for
+  SHA-384 and SHA-512, or a `k` longer than the block and its hash. The key listed for an
+  HMAC proof is then the shortest spelling, its length the one HS256, HS384 and HS512's
+  minimum checks.
 - **Attribution and severity.** `policy`, `warning`.
 - **Detail.** `thumbprint`: the key's RFC 7638 thumbprint; `null` for an `oct` key, whose
   thumbprint would be a hash of the secret. `members`: each member holding it, by `index`
-  and `kid`.
-- **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. The decision of 2026-11-24
-  ([DEVELOPMENT-PLAN.md], milestone 2).
+  and `kid`. `algorithms`: for `oct` members, the HMAC algorithms under which they hold
+  one key, such as `["HS384", "HS512"]`; `null` for a public key, one key under every
+  algorithm. Members that hold one key under some algorithms and another set under
+  others are named once for each set.
+- **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. [RFC 2104] §2: a key no longer
+  than the hash's block is padded with zero octets, and a longer one is hashed first. The
+  decisions of 2026-11-24 and 2026-12-04 ([DEVELOPMENT-PLAN.md], milestone 2).
 - **Remedy.** Keep one member for the key, with the parameters meant for it.
 
 ### <a id="verify.key_set_kid_not_header_kid"></a>`verify.key_set_kid_not_header_kid`
@@ -1241,8 +1252,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** The caller-supplied key, the key every eligible member of the key set
   holds when none gives a correct proof, is of a type vcrd cannot use, such as an Ed448
-  key with `EdDSA`, or an `oct` key, in this release: the key is refused,
-  `refused: type_unsupported`. A refused caller-supplied key may still decide, so that no
+  key with `EdDSA`: the key is refused, `refused: type_unsupported`. A refused caller-supplied key may still decide, so that no
   other key can.
 - **Attribution and severity.** `vcrd`, `error` when the key decides; a `warning` when the
   issuer key decides instead, and `verify.caller_key_not_issuer_key` is the error.
@@ -1431,6 +1441,7 @@ give the names alone. Each entry gives:
 [JSON-LD 1.1]: https://www.w3.org/TR/2020/REC-json-ld11-20200716/
 [multicodec table]: https://github.com/multiformats/multicodec/blob/master/table.csv
 [REQUIREMENTS]: ../REQUIREMENTS.md
+[RFC 2104]: https://www.rfc-editor.org/rfc/rfc2104
 [RFC 3339]: https://www.rfc-editor.org/rfc/rfc3339
 [RFC 7515]: https://www.rfc-editor.org/rfc/rfc7515
 [RFC 7517]: https://www.rfc-editor.org/rfc/rfc7517

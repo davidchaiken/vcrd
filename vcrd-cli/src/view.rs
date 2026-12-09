@@ -1029,10 +1029,12 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
         FindingDetail::KeySetKeyRepeated {
             thumbprint,
             members,
+            algorithms,
         } => json!({
             "type": "key_set_key_repeated",
             "thumbprint": thumbprint,
             "members": members.iter().map(MemberView::from).collect::<Vec<_>>(),
+            "algorithms": algorithms,
         }),
         FindingDetail::KeySetKidNotHeaderKid {
             key,

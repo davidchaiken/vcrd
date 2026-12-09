@@ -14,7 +14,7 @@ use crate::algorithms::AlgorithmAllowlist;
 use crate::context::Context;
 use crate::document::DeclaredAlgorithm;
 use crate::finding::{Attribution, Finding, FindingDetail, Severity};
-use crate::keys::PublicKey;
+use crate::keys::{Key, PublicKey};
 use crate::registry::{KeyType, ProofInput, ProofSuite, SuiteId};
 use crate::report::{Phase, ProofOutcome};
 
@@ -171,7 +171,7 @@ impl ProofSuite for Jws {
         if algorithm == EDDSA {
             // RFC 9864 replaces it with the name of the key's curve, for a key EdDSA takes.
             let replacement = key
-                .is_some_and(|key| matches!(key, PublicKey::Ed25519(_)))
+                .is_some_and(|key| matches!(key, Key::Public(PublicKey::Ed25519(_))))
                 .then_some(ED25519);
             findings.push(Finding::new(
                 Phase::Verify,
@@ -188,48 +188,66 @@ impl ProofSuite for Jws {
         let (outcome, signature_findings) = match (algorithm, key) {
             // Key resolution has already reported why there is no key.
             (_, None) => (ProofOutcome::NotAttempted, Vec::new()),
-            (ED25519 | EDDSA, Some(PublicKey::Ed25519(key))) => {
+            (ED25519 | EDDSA, Some(Key::Public(PublicKey::Ed25519(key)))) => {
                 eddsa(algorithm, signing_input, signature, key)
             }
-            (ES256, Some(PublicKey::P256(key))) => ecdsa(ES256, ES256_SCALAR, signature, || {
-                use p256::ecdsa::signature::Verifier as _;
-                match p256::ecdsa::Signature::from_slice(signature) {
-                    Err(_) => Ecdsa::OutOfRange,
-                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
-                }
-            }),
-            (ES384, Some(PublicKey::P384(key))) => ecdsa(ES384, ES384_SCALAR, signature, || {
-                use p384::ecdsa::signature::Verifier as _;
-                match p384::ecdsa::Signature::from_slice(signature) {
-                    Err(_) => Ecdsa::OutOfRange,
-                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
-                }
-            }),
-            (ES512, Some(PublicKey::P521(key))) => ecdsa(ES512, ES512_SCALAR, signature, || {
-                use p521::ecdsa::signature::Verifier as _;
-                match p521::ecdsa::Signature::from_slice(signature) {
-                    Err(_) => Ecdsa::OutOfRange,
-                    Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
-                }
-            }),
-            (RS256, Some(PublicKey::Rsa(key))) => rsassa(RS256, key, signature, || {
-                key.pkcs1v15_verify::<Sha256>(signing_input, signature)
-            }),
-            (RS384, Some(PublicKey::Rsa(key))) => rsassa(RS384, key, signature, || {
-                key.pkcs1v15_verify::<Sha384>(signing_input, signature)
-            }),
-            (RS512, Some(PublicKey::Rsa(key))) => rsassa(RS512, key, signature, || {
-                key.pkcs1v15_verify::<Sha512>(signing_input, signature)
-            }),
-            (PS256, Some(PublicKey::Rsa(key))) => rsassa(PS256, key, signature, || {
-                key.pss_verify::<Sha256>(signing_input, signature)
-            }),
-            (PS384, Some(PublicKey::Rsa(key))) => rsassa(PS384, key, signature, || {
-                key.pss_verify::<Sha384>(signing_input, signature)
-            }),
-            (PS512, Some(PublicKey::Rsa(key))) => rsassa(PS512, key, signature, || {
-                key.pss_verify::<Sha512>(signing_input, signature)
-            }),
+            (ES256, Some(Key::Public(PublicKey::P256(key)))) => {
+                ecdsa(ES256, ES256_SCALAR, signature, || {
+                    use p256::ecdsa::signature::Verifier as _;
+                    match p256::ecdsa::Signature::from_slice(signature) {
+                        Err(_) => Ecdsa::OutOfRange,
+                        Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                    }
+                })
+            }
+            (ES384, Some(Key::Public(PublicKey::P384(key)))) => {
+                ecdsa(ES384, ES384_SCALAR, signature, || {
+                    use p384::ecdsa::signature::Verifier as _;
+                    match p384::ecdsa::Signature::from_slice(signature) {
+                        Err(_) => Ecdsa::OutOfRange,
+                        Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                    }
+                })
+            }
+            (ES512, Some(Key::Public(PublicKey::P521(key)))) => {
+                ecdsa(ES512, ES512_SCALAR, signature, || {
+                    use p521::ecdsa::signature::Verifier as _;
+                    match p521::ecdsa::Signature::from_slice(signature) {
+                        Err(_) => Ecdsa::OutOfRange,
+                        Ok(signature) => Ecdsa::from(key.verify(signing_input, &signature)),
+                    }
+                })
+            }
+            (RS256, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(RS256, key, signature, || {
+                    key.pkcs1v15_verify::<Sha256>(signing_input, signature)
+                })
+            }
+            (RS384, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(RS384, key, signature, || {
+                    key.pkcs1v15_verify::<Sha384>(signing_input, signature)
+                })
+            }
+            (RS512, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(RS512, key, signature, || {
+                    key.pkcs1v15_verify::<Sha512>(signing_input, signature)
+                })
+            }
+            (PS256, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(PS256, key, signature, || {
+                    key.pss_verify::<Sha256>(signing_input, signature)
+                })
+            }
+            (PS384, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(PS384, key, signature, || {
+                    key.pss_verify::<Sha384>(signing_input, signature)
+                })
+            }
+            (PS512, Some(Key::Public(PublicKey::Rsa(key)))) => {
+                rsassa(PS512, key, signature, || {
+                    key.pss_verify::<Sha512>(signing_input, signature)
+                })
+            }
             (algorithm, Some(key)) => not_attempted(
                 Attribution::Input,
                 FindingDetail::KeyTypeMismatch {
@@ -257,9 +275,9 @@ fn key_types(algorithm: &str) -> Vec<KeyType<'static>> {
 /// one algorithm for an Ed25519 key (RFC 8037 §3.1; RFC 9864 §2.2), so either name in the
 /// list allows either. With no key, the declared name is taken as Ed25519's, the only
 /// curve vcrd verifies EdDSA with (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28).
-fn allows(allowlist: &AlgorithmAllowlist, declared: &str, key: Option<&PublicKey>) -> bool {
+fn allows(allowlist: &AlgorithmAllowlist, declared: &str, key: Option<&Key>) -> bool {
     let eddsa = |name: &str| name == ED25519 || name == EDDSA;
-    let ed25519_key = key.is_none_or(|key| matches!(key, PublicKey::Ed25519(_)));
+    let ed25519_key = key.is_none_or(|key| matches!(key, Key::Public(PublicKey::Ed25519(_))));
     let names = allowlist.names();
     names.contains(&declared)
         || (ed25519_key && eddsa(declared) && names.iter().any(|&name| eddsa(name)))
@@ -480,7 +498,7 @@ mod tests {
         ctx: &Context,
     ) -> (ProofOutcome, Vec<Finding>) {
         let key: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
-        let key = PublicKey::Ed25519(VerifyingKey::from_bytes(&key).unwrap());
+        let key = Key::Public(PublicKey::Ed25519(VerifyingKey::from_bytes(&key).unwrap()));
         let algorithm = algorithm.map(|name| DeclaredAlgorithm::Name(name.to_owned()));
         let input = ProofInput::Jws {
             algorithm: algorithm.as_ref(),
@@ -756,8 +774,8 @@ mod tests {
     }
 
     /// A key of every type vcrd decodes: RFC 8037 A.5's Ed25519 key, a key on each EC curve
-    /// from a fixed scalar, and an RSA key with a 2048-bit modulus.
-    fn every_key_type() -> Vec<PublicKey> {
+    /// from a fixed scalar, an RSA key with a 2048-bit modulus, and a 256-bit `oct` key.
+    fn every_key_type() -> Vec<Key> {
         let ed25519: [u8; 32] = URL_SAFE_NO_PAD.decode(X).unwrap().try_into().unwrap();
         let mut p521 = [1; 66];
         p521[0] = 0;
@@ -786,16 +804,16 @@ mod tests {
                 .unwrap(),
             ),
         ]
+        .into_iter()
+        .map(Key::Public)
+        .chain([Key::Symmetric(crate::keys::SymmetricKey::new(vec![1; 32]))])
+        .collect()
     }
 
     /// RFC 8037 A.5's signing input and signature under `algorithm`, with `key`.
-    fn verify_with(
-        algorithm: &str,
-        key: &PublicKey,
-        ctx: &Context,
-    ) -> (ProofOutcome, Vec<Finding>) {
+    fn verify_with(algorithm: &str, key: &Key, ctx: &Context) -> (ProofOutcome, Vec<Finding>) {
         let signature = URL_SAFE_NO_PAD.decode(SIGNATURE).unwrap();
-        verify_bytes(algorithm, SIGNING_INPUT.as_bytes(), &signature, key, ctx)
+        verify_key(algorithm, SIGNING_INPUT.as_bytes(), &signature, key, ctx)
     }
 
     /// `signature` over `signing_input` under `algorithm`, with `key`.
@@ -804,6 +822,18 @@ mod tests {
         signing_input: &[u8],
         signature: &[u8],
         key: &PublicKey,
+        ctx: &Context,
+    ) -> (ProofOutcome, Vec<Finding>) {
+        let key = Key::Public(key.clone());
+        verify_key(algorithm, signing_input, signature, &key, ctx)
+    }
+
+    /// `signature` over `signing_input` under `algorithm`, with any key.
+    fn verify_key(
+        algorithm: &str,
+        signing_input: &[u8],
+        signature: &[u8],
+        key: &Key,
         ctx: &Context,
     ) -> (ProofOutcome, Vec<Finding>) {
         let algorithm = DeclaredAlgorithm::Name(algorithm.to_owned());
@@ -1626,7 +1656,7 @@ mod tests {
                     );
                     continue;
                 }
-                let ed25519 = matches!(key, PublicKey::Ed25519(_));
+                let ed25519 = matches!(key, Key::Public(PublicKey::Ed25519(_)));
                 for finding in &findings {
                     if let FindingDetail::AlgorithmDeprecated { replacement, .. } = finding.detail {
                         assert_eq!(replacement, ed25519.then_some(ED25519), "{case}");
@@ -1693,7 +1723,7 @@ mod tests {
                     .any(|f| f.code == "verify.algorithm_not_allowed");
                 assert_eq!(
                     not_allowed,
-                    !matches!(key, PublicKey::Ed25519(_)),
+                    !matches!(key, Key::Public(PublicKey::Ed25519(_))),
                     "{declared} listed {listed} {:?}",
                     key.key_type()
                 );

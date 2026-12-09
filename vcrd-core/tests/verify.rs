@@ -892,7 +892,7 @@ fn one_key_in_two_members_is_a_warning_and_lists_both() {
         assert!(
             report.verify.findings().iter().any(|f| matches!(
                 &f.detail,
-                FindingDetail::KeySetKeyRepeated { thumbprint, members }
+                FindingDetail::KeySetKeyRepeated { thumbprint, members, algorithms: None }
                     if *thumbprint == key.thumbprint && members.len() == 2
             )),
             "{findings:?}"
@@ -1222,25 +1222,29 @@ fn with_no_issuer_key_a_member_with_another_kid_decides_only_when_lenient() {
     assert!(matches!(proof.outcome, ProofOutcome::Correct { .. }));
 }
 
-/// An `oct` member is kept, and, as the sole eligible key of an `HS256` proof, refused
-/// until slice 8: it has no thumbprint, and its `k` is masked unless the caller's
-/// designations show secrets.
+/// An `oct` member's key is listed and proved as any other's, not refused for its type
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04): it has no thumbprint, and its
+/// `k` is masked unless the caller's designations show secrets. The credential's
+/// signature is Ed25519's, so the proof is not correct.
 #[test]
-fn an_oct_member_is_refused_and_its_secret_masked() {
+fn an_oct_members_key_is_listed_and_its_secret_masked() {
     let report = verified_with_key_set(
         &signed(|h, _| h["alg"] = json!("HS256")),
         &json!({"keys": [oct_jwk()]}),
     );
     let (proof, findings) = proof_of(&report);
     assert!(
-        report.verify.findings().iter().any(|f| matches!(
-            &f.detail,
-            FindingDetail::CallerKeyTypeUnsupported { kty, crv: None, .. } if kty == "oct"
-        )),
+        report
+            .verify
+            .findings()
+            .iter()
+            .all(|f| !matches!(&f.detail, FindingDetail::CallerKeyTypeUnsupported { .. })),
         "{findings:?}"
     );
     let caller = &proof.key_provenance.keys[0];
-    assert_eq!(caller.refused, Some(Refusal::TypeUnsupported));
+    assert_eq!(caller.kinds, [KeySource::CallerSupplied]);
+    assert_eq!(caller.refused, None);
+    assert!(!matches!(caller.proof, ProofOutcome::Correct { .. }));
     assert_eq!(members(caller), [(0, None)]);
     assert_eq!(caller.thumbprint, None);
     assert_eq!(

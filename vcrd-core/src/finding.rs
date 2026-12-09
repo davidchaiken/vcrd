@@ -515,6 +515,10 @@ pub enum FindingDetail {
         /// Absent for a symmetric key: it would be a hash of the secret.
         thumbprint: Option<String>,
         members: Vec<MemberRef>,
+        /// For symmetric keys, the HMAC algorithms under which the members hold one key,
+        /// which RFC 2104 §2 makes of different `k` (DEVELOPMENT-PLAN.md, milestone 2,
+        /// decided 2026-12-04); absent for a public key, one key under every algorithm.
+        algorithms: Option<Vec<&'static str>>,
     },
     /// A member of the caller's key set whose key's proof is correct has a `kid` that is
     /// not the header's, resolved as inspect resolves it. Attributed to caller policy:

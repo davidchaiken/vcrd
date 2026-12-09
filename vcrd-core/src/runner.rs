@@ -10,8 +10,8 @@ use crate::finding::{
 };
 use crate::json::{self, Json};
 use crate::keys::{
-    self, CallerPart, Condition, Decision, KeyAndProof, KeyProvenance, KeyReport, KeySource,
-    ProofKey, PublicKey, Refusal, Resolution,
+    self, CallerPart, Condition, Decision, Key, KeyAndProof, KeyProvenance, KeyReport, KeySource,
+    ProofKey, Refusal, Resolution,
 };
 use crate::registry::{CredentialFormat, Detection, ProofInput, Registry};
 use crate::report::{
@@ -579,7 +579,7 @@ fn key_reports(
     (provenance, findings)
 }
 
-fn proof_input<'a>(descriptor: &'a ProofDescriptor, key: Option<&'a PublicKey>) -> ProofInput<'a> {
+fn proof_input<'a>(descriptor: &'a ProofDescriptor, key: Option<&'a Key>) -> ProofInput<'a> {
     match &descriptor.material {
         ProofMaterial::Jws {
             signing_input,

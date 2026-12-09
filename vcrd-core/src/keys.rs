@@ -1,9 +1,13 @@
 //! Key resolution and provenance (REQUIREMENTS §10; ARCHITECTURE §8).
 
+use std::cmp::Ordering;
+use std::fmt;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::VerifyingKey;
-use sha2::{Digest, Sha256};
+use sha2::digest::block_api::BlockSizeUser;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::context::{KeyPolicy, Limits};
 use crate::document::{EmbeddedKey, KeyHints};
@@ -93,6 +97,106 @@ impl PublicKey {
 
 /// The shortest modulus RFC 7518 §3.3 and §3.5 allow an RSA key, in bits.
 const RSA_MINIMUM_MODULUS_BITS: usize = 2048;
+
+/// A resolved key: a public key, or a symmetric key (DEVELOPMENT-PLAN.md, milestone 2,
+/// decided 2026-12-04), so that only a public key has a thumbprint (decided 2026-11-13).
+#[derive(Clone, Debug)]
+pub enum Key {
+    Public(PublicKey),
+    /// An `oct` key (RFC 7518 §6.4), which only the caller's key set supplies: a header
+    /// `jwk` may not hold one (RFC 7515 §4.1.3), and `did:key` has no codec for one.
+    Symmetric(SymmetricKey),
+}
+
+impl Key {
+    /// Its type, as a JWK names it: `kty`, and `crv` where it has one.
+    pub fn key_type(&self) -> KeyType<'static> {
+        match self {
+            Key::Public(key) => key.key_type(),
+            Key::Symmetric(_) => KeyType {
+                kty: "oct",
+                crv: None,
+            },
+        }
+    }
+}
+
+/// A symmetric key: the octets an `oct` JWK's `k` encodes (RFC 7518 §6.4.1). A secret, so
+/// its `Debug` shows its length alone, and it has no thumbprint, which would be a hash of
+/// the secret.
+#[derive(Clone)]
+pub struct SymmetricKey(Vec<u8>);
+
+impl SymmetricKey {
+    pub fn new(octets: Vec<u8>) -> Self {
+        SymmetricKey(octets)
+    }
+
+    /// Its size in bits, which RFC 7518 §3.2's minimum measures.
+    pub fn bits(&self) -> usize {
+        self.0.len().saturating_mul(u8::BITS as usize)
+    }
+
+    /// Its octets, for the primitive.
+    pub(crate) fn octets(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The key HMAC uses under `algorithm` (RFC 2104 §2): the octets when no longer than
+    /// the hash's block, their hash when longer, either padded to the block with zero
+    /// octets. Different `k` with one block key are one HMAC key. `None` for an algorithm
+    /// that is not HMAC's.
+    pub(crate) fn hmac_block_key(&self, algorithm: &str) -> Option<Vec<u8>> {
+        fn block_key<D: Digest + BlockSizeUser>(octets: &[u8]) -> Vec<u8> {
+            let block = D::block_size();
+            let mut key = if octets.len() > block {
+                D::digest(octets).to_vec()
+            } else {
+                octets.to_vec()
+            };
+            key.resize(block, 0);
+            key
+        }
+        match algorithm {
+            "HS256" => Some(block_key::<Sha256>(&self.0)),
+            "HS384" => Some(block_key::<Sha384>(&self.0)),
+            "HS512" => Some(block_key::<Sha512>(&self.0)),
+            _ => None,
+        }
+    }
+
+    /// Whether the two are one key for a proof under `algorithm`: one HMAC key under an
+    /// HMAC algorithm, the same octets under any other.
+    pub(crate) fn one_key(&self, other: &SymmetricKey, algorithm: Option<&str>) -> bool {
+        let block_keys =
+            algorithm.and_then(|a| Some((self.hmac_block_key(a)?, other.hmac_block_key(a)?)));
+        match block_keys {
+            Some((own, others)) => own == others,
+            None => self.octets() == other.octets(),
+        }
+    }
+
+    /// Whether this spelling of a key stands for it before `other`: the shorter first, then
+    /// the lesser `k`, so that the members' order does not show (DEVELOPMENT-PLAN.md,
+    /// milestone 2, decided 2026-12-04).
+    fn precedes(&self, other: &SymmetricKey) -> bool {
+        let (own, others) = (self.octets(), other.octets());
+        match own.len().cmp(&others.len()) {
+            Ordering::Equal => URL_SAFE_NO_PAD.encode(own) < URL_SAFE_NO_PAD.encode(others),
+            ordering => ordering == Ordering::Less,
+        }
+    }
+}
+
+/// The HMAC algorithms (RFC 7518 §3.2), whose keys [`SymmetricKey::hmac_block_key`] compares.
+pub(crate) const HMAC_ALGORITHMS: [&str; 3] = ["HS256", "HS384", "HS512"];
+
+/// Written by hand: a derived `Debug` would print the secret (ARCHITECTURE §7).
+impl fmt::Debug for SymmetricKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SymmetricKey({} bits)", self.bits())
+    }
+}
 
 /// Why vcrd cannot use a key it reads (ARCHITECTURE §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,7 +608,7 @@ pub(crate) struct ProofKey {
     pub report: KeyReport,
     /// The key, when it may be a proof key; `None` when key resolution refused it for a
     /// property of its own, as `report.refused` says.
-    pub key: Option<PublicKey>,
+    pub key: Option<Key>,
     /// What it is to the rules as a caller-supplied key, when it is one.
     pub caller: Option<CallerPart>,
     /// The findings, as indexes into the resolution's, that refuse it: errors when it
@@ -516,7 +620,7 @@ pub(crate) struct ProofKey {
 }
 
 impl ProofKey {
-    fn new(report: KeyReport, key: Option<PublicKey>) -> Self {
+    fn new(report: KeyReport, key: Option<Key>) -> Self {
         ProofKey {
             report,
             key,
@@ -679,23 +783,31 @@ pub(crate) struct CallerKeys<'a, F: Fn(KeyType<'_>) -> bool> {
 /// Adds the key of each member of the caller's key set that vcrd can use and whose key
 /// type the declared algorithm takes, eligible or not, so that its proof is made and a
 /// member whose key would verify is named (DEVELOPMENT-PLAN.md, milestone 2, decided
-/// 2026-11-24). Each key is listed once, by thumbprint, with every member holding it,
-/// and joins the issuer or embedded key it is the same as.
+/// 2026-11-24). Each key is listed once, with every member holding it: a public key by
+/// [`join`], which also joins it to the issuer or embedded key it is the same as, and a
+/// symmetric key by [`join_symmetric`].
 ///
-/// Quadratic in the members, as `join` searches the keys listed so far; the members are
-/// bounded by `Limits::max_key_set_bytes` (DEVELOPMENT-PLAN.md, milestone 3, noted
+/// Quadratic in the members, as each join searches the keys listed so far; the members
+/// are bounded by `Limits::max_key_set_bytes` (DEVELOPMENT-PLAN.md, milestone 3, noted
 /// 2026-11-24).
 pub(crate) fn add_members<F: Fn(KeyType<'_>) -> bool>(
     caller: &CallerKeys<'_, F>,
     resolution: &mut Resolution,
 ) {
     for member in &caller.set.members {
-        if let (true, Some(key)) = ((caller.takes)(member.key_type()), member_key(member)) {
-            join(
-                resolution,
-                member_report(member, caller.show_secrets),
-                Some(key),
-            );
+        if !(caller.takes)(member.key_type()) {
+            continue;
+        }
+        let report = member_report(member, caller.show_secrets);
+        match &member.key {
+            MemberKey::Public(jwk) => {
+                if let Ok(key) = &jwk.key {
+                    join(resolution, report, Some(key.clone()));
+                }
+            }
+            MemberKey::Symmetric { key, .. } => {
+                join_symmetric(resolution, report, key.clone(), caller.algorithm);
+            }
         }
     }
 }
@@ -938,8 +1050,8 @@ fn least_thumbprint(keys: &[usize], resolution: &Resolution) -> Option<usize> {
 }
 
 /// The key that every eligible member holds, when there is one: two members holding one
-/// key are one. A key vcrd cannot use, such as an `oct` key, is listed now, refused, with
-/// the finding that says why: error when it decides, warning when it does not.
+/// key are one. A key vcrd cannot use, such as one on secp256k1, is listed now, refused,
+/// with the finding that says why: error when it decides, warning when it does not.
 fn sole_eligible_key<F: Fn(KeyType<'_>) -> bool>(
     standings: &[Standing<'_>],
     caller: &CallerKeys<'_, F>,
@@ -1019,7 +1131,7 @@ fn join(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>) 
     let Some(index) = same else {
         resolution.keys.push(ProofKey {
             caller: Some(CallerPart::Listed),
-            ..ProofKey::new(report, key)
+            ..ProofKey::new(report, key.map(Key::Public))
         });
         return resolution.keys.len().saturating_sub(1);
     };
@@ -1031,6 +1143,35 @@ fn join(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>) 
         existing.report.members.extend(report.members);
     }
     index
+}
+
+/// Lists a symmetric member's key, or adds the member to the listed key that HMAC makes
+/// the same key under the declared algorithm (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone
+/// 2, decided 2026-12-04). The listed key keeps the shortest `k` of its members, so that
+/// their order does not show. Only the caller's key set holds symmetric keys, so none is
+/// an issuer or embedded key.
+fn join_symmetric(
+    resolution: &mut Resolution,
+    report: KeyReport,
+    key: SymmetricKey,
+    algorithm: Option<&str>,
+) {
+    let same = resolution.keys.iter_mut().find(|proof_key| {
+        matches!(&proof_key.key, Some(Key::Symmetric(listed)) if listed.one_key(&key, algorithm))
+    });
+    match same {
+        None => resolution.keys.push(ProofKey {
+            caller: Some(CallerPart::Listed),
+            ..ProofKey::new(report, Some(Key::Symmetric(key)))
+        }),
+        Some(listed) => {
+            if matches!(&listed.key, Some(Key::Symmetric(shortest)) if key.precedes(shortest)) {
+                listed.key = Some(Key::Symmetric(key));
+                listed.report.secret = report.secret;
+            }
+            listed.report.members.extend(report.members);
+        }
+    }
 }
 
 /// A member as a caller-supplied key: the member, its thumbprint and JWK, or, for a
@@ -1047,7 +1188,7 @@ fn member_report(member: &KeySetMember, show_secrets: bool) -> KeyReport {
             ..report
         },
         // No thumbprint: it would be a hash of the secret.
-        MemberKey::Symmetric { k } => KeyReport {
+        MemberKey::Symmetric { k, .. } => KeyReport {
             jwk: Some(PublicJwk {
                 members: vec![("kty", "oct".to_owned())],
             }),
@@ -1057,14 +1198,6 @@ fn member_report(member: &KeySetMember, show_secrets: bool) -> KeyReport {
             }),
             ..report
         },
-    }
-}
-
-/// The member's key, when vcrd can use it.
-fn member_key(member: &KeySetMember) -> Option<PublicKey> {
-    match &member.key {
-        MemberKey::Public(jwk) => jwk.key.clone().ok(),
-        MemberKey::Symmetric { .. } => None,
     }
 }
 
@@ -1175,7 +1308,7 @@ fn add_kid_key(identifier: &str, resolution: &mut Resolution) {
 /// decide. A key set member's is checked when the set is read.
 fn admit(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>) -> ProofKey {
     let Some(criterion) = key.as_ref().and_then(PublicKey::weakness) else {
-        return ProofKey::new(report, key);
+        return ProofKey::new(report, key.map(Key::Public));
     };
     refuse(
         resolution,
@@ -1519,6 +1652,83 @@ mod tests {
         assert_eq!(consulted(&[3, 2, 1], true), thumbprint(3));
     }
 
+    /// HMAC treats some different `k` as the same key (RFC 2104 §2): a key and that key
+    /// with a zero octet appended, or a key longer than the hash's block and its hash.
+    /// Members holding such keys are listed as one key with the shorter `k`, whichever
+    /// member comes first (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04).
+    #[test]
+    fn hmac_equivalent_members_are_listed_as_one_key() {
+        let k = |octets: &[u8]| URL_SAFE_NO_PAD.encode(octets);
+        let short = [7u8; 20];
+        let appended = [&short[..], &[0]].concat();
+        let long = [9u8; 100];
+        let digest = Sha256::digest(long).to_vec();
+        let listed = |algorithm: &'static str, members: &[&[u8]]| {
+            let members: Vec<String> = members
+                .iter()
+                .map(|m| format!(r#"{{"kty": "oct", "k": "{}"}}"#, k(m)))
+                .collect();
+            let text = format!(r#"{{"keys": [{}]}}"#, members.join(", "));
+            let set =
+                KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Lenient).unwrap();
+            let caller = CallerKeys {
+                set: &set,
+                algorithm: Some(algorithm),
+                takes: |key_type: KeyType<'_>| key_type.kty == "oct",
+                algorithm_refused: false,
+                show_secrets: true,
+            };
+            let mut resolution = Resolution::default();
+            add_members(&caller, &mut resolution);
+            resolution
+                .keys
+                .iter()
+                .map(|key| {
+                    let Some(Key::Symmetric(symmetric)) = &key.key else {
+                        panic!("{algorithm}: {key:?}")
+                    };
+                    let indexes: Vec<usize> = key.report.members.iter().map(|m| m.index).collect();
+                    let secret = key.report.secret.as_ref().and_then(|s| s.value.clone());
+                    (indexes, symmetric.bits(), secret)
+                })
+                .collect::<Vec<_>>()
+        };
+        let spelled = |octets: &[u8]| Some(Revealed::String(k(octets)));
+        // A key and that key with a zero octet appended, in either order, and a key twice:
+        // one key, the short one, under every HMAC algorithm.
+        for algorithm in ["HS256", "HS384", "HS512"] {
+            let (short, appended) = (&short[..], &appended[..]);
+            for members in [[short, appended], [appended, short], [short, short]] {
+                assert_eq!(
+                    listed(algorithm, &members),
+                    [(vec![0, 1], 160, spelled(short))],
+                    "{algorithm}"
+                );
+            }
+        }
+        // A 100-octet key and its SHA-256 hash: one key under HS256, whose 64-octet block
+        // makes HMAC hash the long key; two under HS384, whose 128-octet block does not.
+        let (long, digest) = (&long[..], &digest[..]);
+        assert_eq!(
+            listed("HS256", &[long, digest]),
+            [(vec![0, 1], 256, spelled(digest))]
+        );
+        assert_eq!(
+            listed("HS384", &[long, digest]),
+            [
+                (vec![0], 800, spelled(long)),
+                (vec![1], 256, spelled(digest))
+            ]
+        );
+    }
+
+    /// A symmetric key is a secret: its `Debug` shows its length alone (ARCHITECTURE §7).
+    #[test]
+    fn a_symmetric_keys_debug_shows_its_length_alone() {
+        let key = Key::Symmetric(SymmetricKey::new(b"secret key material".to_vec()));
+        assert_eq!(format!("{key:?}"), "Symmetric(SymmetricKey(152 bits))");
+    }
+
     #[test]
     fn thumbprint_matches_rfc8037_a3() {
         let key = PublicKey::Ed25519(VerifyingKey::from_bytes(&rfc8037_key()).unwrap());
@@ -1564,7 +1774,7 @@ mod tests {
             let [key] = resolution.keys.as_slice() else {
                 panic!("one key: {:?}", resolution.keys)
             };
-            assert_eq!(key.key, None);
+            assert!(key.key.is_none());
             assert_eq!(
                 key.report,
                 KeyReport {
@@ -1952,7 +2162,10 @@ mod tests {
             let [issuer] = resolution.keys.as_slice() else {
                 panic!("{crv}: {:?}", resolution.keys)
             };
-            assert_eq!(issuer.key.as_ref(), Some(&key), "{crv}");
+            assert!(
+                matches!(&issuer.key, Some(Key::Public(k)) if *k == key),
+                "{crv}"
+            );
             assert_eq!(issuer.report.refused, None, "{crv}");
             let coordinates = &uncompressed[1..];
             let (x, y) = coordinates.split_at(coordinates.len() / 2);
@@ -2266,8 +2479,8 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                (key.key.as_ref(), key.report.refused),
-                (None, Some(Refusal::WeakKey)),
+                (key.key.is_none(), key.report.refused),
+                (true, Some(Refusal::WeakKey)),
                 "{bits}"
             );
             let [finding] = resolution.findings.as_slice() else {
@@ -2328,8 +2541,8 @@ mod tests {
             panic!("{:?}", resolution.keys)
         };
         assert_eq!(
-            (key.key.as_ref(), key.report.refused),
-            (None, Some(Refusal::TooLarge))
+            (key.key.is_none(), key.report.refused),
+            (true, Some(Refusal::TooLarge))
         );
         assert_eq!(key.report.thumbprint.as_ref(), Some(&over.thumbprint));
         let [finding] = resolution.findings.as_slice() else {
@@ -2513,8 +2726,8 @@ mod tests {
                 panic!("{source}: {:?}", resolution.keys)
             };
             assert_eq!(
-                (key.key.as_ref(), key.report.refused),
-                (None, Some(Refusal::WeakKey)),
+                (key.key.is_none(), key.report.refused),
+                (true, Some(Refusal::WeakKey)),
                 "{source}"
             );
             let [finding] = resolution.findings.as_slice() else {
