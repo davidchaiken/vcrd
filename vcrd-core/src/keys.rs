@@ -1722,6 +1722,66 @@ mod tests {
         );
     }
 
+    /// [`SymmetricKey::one_key`] against `hmac` itself: two keys give the same MAC under an
+    /// algorithm exactly when vcrd counts them one key. A key and that key with a zero
+    /// octet appended are one while the longer fits the hash's block, 64 octets for SHA-256
+    /// and 128 for SHA-384 and SHA-512; a key longer than the block is one with its hash
+    /// (RFC 2104 §2).
+    #[test]
+    fn hmac_equivalent_keys_give_the_same_mac() {
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        let mac = |algorithm: &str, key: &[u8]| -> Vec<u8> {
+            let message = b"vcrd: one HMAC key, two spellings";
+            match algorithm {
+                "HS256" => Hmac::<Sha256>::new_from_slice(key)
+                    .unwrap()
+                    .chain_update(message)
+                    .finalize()
+                    .into_bytes()
+                    .to_vec(),
+                "HS384" => Hmac::<Sha384>::new_from_slice(key)
+                    .unwrap()
+                    .chain_update(message)
+                    .finalize()
+                    .into_bytes()
+                    .to_vec(),
+                "HS512" => Hmac::<Sha512>::new_from_slice(key)
+                    .unwrap()
+                    .chain_update(message)
+                    .finalize()
+                    .into_bytes()
+                    .to_vec(),
+                other => panic!("{other}"),
+            }
+        };
+        let appended = |key: &[u8]| [key, &[0]].concat();
+        let (a, b, c) = ([1u8; 63], [2u8; 64], [3u8; 129]);
+        // Each pair, and the algorithms under which RFC 2104 makes it one key.
+        let pairs: [(Vec<u8>, Vec<u8>, &[&str]); 5] = [
+            (a.to_vec(), appended(&a), &["HS256", "HS384", "HS512"]),
+            (b.to_vec(), appended(&b), &["HS384", "HS512"]),
+            (c.to_vec(), Sha256::digest(c).to_vec(), &["HS256"]),
+            (c.to_vec(), Sha384::digest(c).to_vec(), &["HS384"]),
+            (c.to_vec(), Sha512::digest(c).to_vec(), &["HS512"]),
+        ];
+        for (first, second, one) in &pairs {
+            let keys = (
+                SymmetricKey::new(first.clone()),
+                SymmetricKey::new(second.clone()),
+            );
+            for algorithm in HMAC_ALGORITHMS {
+                let case = format!("{} and {} octets, {algorithm}", first.len(), second.len());
+                let same_mac = mac(algorithm, first) == mac(algorithm, second);
+                assert_eq!(same_mac, one.contains(&algorithm), "{case}: the MACs");
+                assert_eq!(
+                    keys.0.one_key(&keys.1, Some(algorithm)),
+                    same_mac,
+                    "{case}: one key"
+                );
+            }
+        }
+    }
+
     /// A symmetric key is a secret: its `Debug` shows its length alone (ARCHITECTURE §7).
     #[test]
     fn a_symmetric_keys_debug_shows_its_length_alone() {

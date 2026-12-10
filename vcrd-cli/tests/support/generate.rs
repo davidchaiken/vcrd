@@ -20,12 +20,16 @@ pub const HTTPS_ISSUER: &str = "https://issuer.example";
 
 /// The committed examples of key sets in fixtures/, by name: each a credential,
 /// `NAME.jwt`, and the key set to verify it with, `NAME.jwks.json`.
-pub const KEY_SET_EXAMPLES: [&str; 5] = [
+pub const KEY_SET_EXAMPLES: [&str; 9] = [
     "caller-key-unlike-issuer",
     "key-set-kid",
     "key-set-kid-not-header-kid",
     "different-keys-correct",
     "alg-rs256",
+    "alg-hs256",
+    "alg-hs384",
+    "alg-hs512",
+    "weak-key-hs256",
 ];
 
 /// The credential and key set of a committed example, by name.
@@ -36,6 +40,10 @@ pub fn key_set_example(name: &str) -> (Vec<u8>, Vec<u8>) {
         "key-set-kid-not-header-kid" => key_set_kid_not_header_kid(),
         "different-keys-correct" => different_keys_correct(),
         "alg-rs256" => alg_rs256(),
+        "alg-hs256" => alg_hmac("HS256"),
+        "alg-hs384" => alg_hmac("HS384"),
+        "alg-hs512" => alg_hmac("HS512"),
+        "weak-key-hs256" => weak_key_hs256(),
         other => panic!("no key set example named {other}"),
     }
 }
@@ -250,6 +258,87 @@ fn alg_rs256() -> (Vec<u8>, Vec<u8>) {
     let credential = format!("{signing_input}.{}", b64(&signature)).into_bytes();
     let mut member = jwk;
     member["kid"] = json!(kid);
+    (credential, key_set(&[member]))
+}
+
+/// An `https:` issuer, a MAC under `algorithm`, HS256, HS384 or HS512, and a key set of one
+/// `oct` member holding the key, whose `kid` the header's names: an issuer that shares a
+/// secret with its verifiers. The key is the hash of a label, as long as the hash's output,
+/// the least RFC 7518 §3.2 allows. The member decides, and the proof is a MAC, which
+/// `verify.symmetric_proof` names (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04
+/// and 2026-12-06). The `kid` is an absolute URL, as VC-JOSE-COSE §4.2 has it for a URL
+/// issuer, but an `oct` key has no thumbprint, so it cannot include one, as §4.2
+/// recommends. HMAC is deterministic, so the bytes are the same on every run.
+fn alg_hmac(algorithm: &str) -> (Vec<u8>, Vec<u8>) {
+    use sha2::{Sha384, Sha512};
+    let label = format!("vcrd fixture: an {algorithm} key");
+    let key = match algorithm {
+        "HS256" => Sha256::digest(&label).to_vec(),
+        "HS384" => Sha384::digest(&label).to_vec(),
+        "HS512" => Sha512::digest(&label).to_vec(),
+        other => panic!("{other} is not an HMAC algorithm"),
+    };
+    hmac_example(
+        algorithm,
+        &key,
+        &format!("{HTTPS_ISSUER}/keys/{}", algorithm.to_lowercase()),
+    )
+}
+
+/// The octets of `weak-key-hs256`'s key: 128 bits, the size milestone 2's exit criteria
+/// name, half the 256 RFC 7518 §3.2 requires for HS256 (ARCHITECTURE §10 [S2]).
+const WEAK_HS256_KEY_OCTETS: usize = 16;
+
+/// As [`alg_hmac`] for HS256, with a key of 128 bits. The MAC is correct, so that its test
+/// exercises vcrd's minimum, not a MAC that fails for some other reason. No key is checked
+/// when the set is read, so `--key-set-checks` changes nothing (DEVELOPMENT-PLAN.md,
+/// milestone 2, decided 2026-12-04).
+fn weak_key_hs256() -> (Vec<u8>, Vec<u8>) {
+    let key = Sha256::digest(b"vcrd fixture: a 128-bit HS256 key");
+    hmac_example(
+        "HS256",
+        &key[..WEAK_HS256_KEY_OCTETS],
+        &format!("{HTTPS_ISSUER}/keys/weak-hs256"),
+    )
+}
+
+/// An `https:` issuer's credential, its header's `kid` given, MACed under `algorithm` with
+/// `key`, and a key set of one `oct` member holding the key, with that `kid`.
+fn hmac_example(algorithm: &str, key: &[u8], kid: &str) -> (Vec<u8>, Vec<u8>) {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+    use sha2::{Sha384, Sha512};
+    let mut header = header();
+    header["alg"] = json!(algorithm);
+    header["kid"] = json!(kid);
+    let signing_input = format!(
+        "{}.{}",
+        b64(&serde_json::to_vec(&header).unwrap()),
+        b64(&serde_json::to_vec(&payload(HTTPS_ISSUER)).unwrap())
+    );
+    let message = signing_input.as_bytes();
+    let mac = match algorithm {
+        "HS256" => Hmac::<Sha256>::new_from_slice(key)
+            .unwrap()
+            .chain_update(message)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        "HS384" => Hmac::<Sha384>::new_from_slice(key)
+            .unwrap()
+            .chain_update(message)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        "HS512" => Hmac::<Sha512>::new_from_slice(key)
+            .unwrap()
+            .chain_update(message)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        other => panic!("{other} is not an HMAC algorithm"),
+    };
+    let credential = format!("{signing_input}.{}", b64(&mac)).into_bytes();
+    let member = json!({"kty": "oct", "kid": kid, "k": b64(key)});
     (credential, key_set(&[member]))
 }
 

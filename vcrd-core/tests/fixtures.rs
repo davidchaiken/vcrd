@@ -103,6 +103,26 @@ fn a_verifier_without_a_minimum_accepts_the_short_rsa_key() {
     );
 }
 
+/// `algorithm-confusion.jwt`'s MAC is a correct HS256 one keyed with its issuer's Ed25519
+/// public key: a verifier that took that key as the HMAC secret would accept it, so that
+/// its test exercises vcrd's binding of HS256 to an `oct` key, not a MAC that fails for some
+/// other reason (ARCHITECTURE §8).
+#[test]
+fn a_verifier_that_takes_the_public_key_as_the_secret_accepts_the_confused_mac() {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+
+    let path = generate::repo_root().join("fixtures/algorithm-confusion.jwt");
+    let token = std::fs::read_to_string(path).unwrap();
+    let (signing_input, mac) = token.rsplit_once('.').unwrap();
+    assert!(
+        Hmac::<sha2::Sha256>::new_from_slice(&generate::example_issuer_public_key())
+            .unwrap()
+            .chain_update(signing_input.as_bytes())
+            .verify_slice(&generate::b64_decode(mac))
+            .is_ok()
+    );
+}
+
 #[test]
 #[ignore = "rewrites the committed fixtures"]
 fn regenerate() {
@@ -190,6 +210,7 @@ mod generate {
             ("fixtures/alg-ps384.jwt", alg_rsa("PS384")),
             ("fixtures/alg-ps512.jwt", alg_rsa("PS512")),
             ("fixtures/weak-key-rsa.jwt", weak_key_rsa()),
+            ("fixtures/algorithm-confusion.jwt", algorithm_confusion()),
         ]
     }
 
@@ -781,6 +802,28 @@ mod generate {
         let (key, mut header, payload) = example_parts();
         header["alg"] = json!("Ed25519");
         sign(&key, &header, &payload)
+    }
+
+    /// The curated example declaring `alg: HS256`, its MAC keyed with the issuer's Ed25519
+    /// public key, the 32 octets its `did:key` encodes: algorithm confusion, which a
+    /// verifier that took the public key as the HMAC secret would accept. vcrd binds HS256
+    /// to an `oct` key, so the issuer key is a key type mismatch (ARCHITECTURE §8).
+    fn algorithm_confusion() -> Vec<u8> {
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        let (_, mut header, payload) = example_parts();
+        header["alg"] = json!("HS256");
+        let signing_input = format!("{}.{}", b64_json(&header), b64_json(&payload));
+        let mac = Hmac::<Sha256>::new_from_slice(&example_issuer_public_key())
+            .unwrap()
+            .chain_update(signing_input.as_bytes())
+            .finalize()
+            .into_bytes();
+        format!("{signing_input}.{}", b64(&mac)).into_bytes()
+    }
+
+    /// The curated example's issuer key, the 32 octets of its `did:key`.
+    pub fn example_issuer_public_key() -> [u8; 32] {
+        example_parts().0.verifying_key().to_bytes()
     }
 
     /// An issuer whose `did:key` encodes the identity point, which has small order

@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "k": "PqaOAJ26XPALdaU3KdYYerubdtkaNjQN8dFn1Hi0DIs",
+      "kid": "https://issuer.example/keys/hs256",
+      "kty": "oct"
+    }
+  ]
+}

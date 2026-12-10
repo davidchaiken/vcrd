@@ -86,7 +86,7 @@ fn an_algorithm_vcrd_does_not_implement_is_rejected_by_name() {
                 "declared": declared,
                 "supported": [
                     "Ed25519", "EdDSA", "ES256", "ES384", "ES512", "RS256", "RS384", "RS512",
-                    "PS256", "PS384", "PS512",
+                    "PS256", "PS384", "PS512", "HS256", "HS384", "HS512",
                 ],
             })
         );
@@ -201,6 +201,32 @@ fn an_algorithm_for_another_curve_is_a_key_type_mismatch() {
     let proof = &out["proofs"][0];
     assert_eq!(proof["outcome"], "not_attempted");
     assert_eq!(proof["key_provenance"]["keys"][0]["proof"], "not_attempted");
+}
+
+/// Algorithm confusion: HS256 declared, and the MAC keyed with the issuer's Ed25519 public
+/// key, which a verifier that took the public key as the HMAC secret would accept
+/// (vcrd-core/tests/fixtures.rs). HS256 takes an `oct` key, so the issuer key is a key type
+/// mismatch, attributed to the input (exit 4), and no proof is made: not an unsupported
+/// algorithm (milestone 2's exit criteria; ARCHITECTURE §8).
+#[test]
+fn hs256_with_the_issuers_public_key_is_a_key_type_mismatch() {
+    let out = verify_fixture("algorithm-confusion.jwt", 4);
+    let f = finding(&out, "verify.key_type_mismatch", "input", "error");
+    assert_eq!(f["detail"]["algorithm"], "HS256", "{out}");
+    assert_eq!(
+        f["detail"]["key_type"],
+        json!({"kty": "OKP", "crv": "Ed25519"}),
+        "{out}"
+    );
+    assert_eq!(f["detail"]["expected"][0]["kty"], "oct", "{out}");
+    assert_eq!(codes(&out), ["verify.key_type_mismatch"], "{out}");
+    let proof = &out["proofs"][0];
+    assert_eq!(proof["outcome"], "not_attempted", "{out}");
+    assert_eq!(
+        proof["key_provenance"]["keys"][0]["kinds"],
+        json!(["issuer_identifier"]),
+        "{out}"
+    );
 }
 
 /// A `secp256k1-pub` `did:key` declaring ES256K: vcrd names both, and can use neither

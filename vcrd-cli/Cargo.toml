@@ -45,6 +45,10 @@ p256.workspace = true
 # For fixtures/alg-rs256.jwt, the RS256 key set example, signed with RFC 7520 §3.4's key
 # (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01). Already a vcrd-core dependency.
 rsa.workspace = true
+# For the HMAC key set examples, fixtures/alg-hs256.jwt, alg-hs384.jwt, alg-hs512.jwt and
+# weak-key-hs256.jwt (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04). Already a
+# vcrd-core dependency.
+hmac.workspace = true
 sha2.workspace = true
 
 [lints]

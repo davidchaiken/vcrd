@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "k": "wzlYG0WiDOjsJJkKG-PCAA",
+      "kid": "https://issuer.example/keys/weak-hs256",
+      "kty": "oct"
+    }
+  ]
+}

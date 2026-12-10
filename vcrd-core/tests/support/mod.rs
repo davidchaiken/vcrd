@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha384, Sha512};
 use time::macros::datetime;
 use vcrd_core::{
     Attribution, Context, FixedClock, KeyPolicy, KeySet, KeySetChecks, KeySetError, Limits,
@@ -73,9 +73,59 @@ pub fn ed448_jwk() -> Value {
     json!({"kty": "OKP", "crv": "Ed448", "x": b64(&[9; 57])})
 }
 
-/// A symmetric key as a JWK (RFC 7518 §6.4), which vcrd does not yet use.
+/// A symmetric key as a JWK (RFC 7518 §6.4): 152 bits, shorter than any HMAC algorithm
+/// allows.
 pub fn oct_jwk() -> Value {
     json!({"kty": "oct", "k": "c2VjcmV0IGtleSBtYXRlcmlhbA"})
+}
+
+/// A symmetric key of these octets as a JWK (RFC 7518 §6.4).
+pub fn oct_jwk_of(key: &[u8]) -> Value {
+    json!({"kty": "oct", "k": b64(key)})
+}
+
+/// A credential from an `https:` issuer, whose key vcrd cannot obtain, with `iss` equal to
+/// it and no `kid`, so that the header names no key, its header and payload changed by
+/// `edit`, MACed under `algorithm`, HS256, HS384 or HS512, with `key`.
+pub fn maced(algorithm: &str, key: &[u8], edit: impl FnOnce(&mut Value, &mut Value)) -> Vec<u8> {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+    let mut header = json!({"alg": algorithm, "cty": "vc", "typ": "vc+jwt"});
+    let mut payload = json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2"],
+        "type": ["VerifiableCredential"],
+        "issuer": "https://issuer.example",
+        "iss": "https://issuer.example",
+        "credentialSubject": {"id": "did:example:subject", "name": "a name"},
+    });
+    edit(&mut header, &mut payload);
+    let signing_input = format!(
+        "{}.{}",
+        b64(header.to_string().as_bytes()),
+        b64(payload.to_string().as_bytes())
+    );
+    let input = signing_input.as_bytes();
+    let mac = match algorithm {
+        "HS256" => Hmac::<Sha256>::new_from_slice(key)
+            .unwrap()
+            .chain_update(input)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        "HS384" => Hmac::<Sha384>::new_from_slice(key)
+            .unwrap()
+            .chain_update(input)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        "HS512" => Hmac::<Sha512>::new_from_slice(key)
+            .unwrap()
+            .chain_update(input)
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+        other => panic!("{other} is not an HMAC algorithm"),
+    };
+    format!("{signing_input}.{}", b64(&mac)).into_bytes()
 }
 
 /// A credential with a `did:key` issuer, its header and payload changed by `edit`,

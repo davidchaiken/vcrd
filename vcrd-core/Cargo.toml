@@ -14,7 +14,8 @@ default = ["vc-jose", "jws"]
 # VC-JOSE-COSE: a VCDM 2.0 credential secured as a compact JWS.
 vc-jose = []
 # The JWS proof suite: verifies a JWS signature, EdDSA over Ed25519, ES256, ES384 and
-# ES512, RS256, RS384 and RS512, and PS256, PS384 and PS512 (ARCHITECTURE §8).
+# ES512, RS256, RS384 and RS512, and PS256, PS384 and PS512, or MAC, HS256, HS384 and
+# HS512 (ARCHITECTURE §8).
 jws = []
 # A system clock. Off by default, so that core reads the system clock only when
 # a frontend asks for it (ARCHITECTURE §2).
@@ -25,6 +26,7 @@ base64.workspace = true
 curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 bs58.workspace = true
+hmac.workspace = true
 p256.workspace = true
 p384.workspace = true
 p521.workspace = true

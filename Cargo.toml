@@ -41,6 +41,10 @@ ed25519-dalek = "3.0"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+# HS256, HS384 and HS512 (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04), compared
+# by `Mac::verify_slice`, as its documentation shows. Already in the lockfile, through
+# ecdsa's rfc6979. Its one feature, `zeroize`, stays off.
+hmac = "0.13"
 # RS256, RS384, RS512, PS256, PS384 and PS512, and their keys (DEVELOPMENT-PLAN.md,
 # milestone 2, decided 2026-12-01). `pkcs1v15` alone, which RS256 needs, without `std`,
 # `getrandom` or `encoding` (pkcs1, pkcs8, spki and PEM). rsa 0.10 compiles private keys,

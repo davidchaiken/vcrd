@@ -242,6 +242,7 @@ The findings that say what the keys and proofs show:
 | The embedded key is not the issuer key. | [`verify.embedded_key_mismatch`](findings.md#verify.embedded_key_mismatch), a warning |
 | The proof with the embedded key is correct, the deciding proof is not, and the two keys are known to differ: key substitution. | [`verify.embedded_key_proof_correct`](findings.md#verify.embedded_key_proof_correct), a warning |
 | Any other proof with a key that does not decide is correct. | [`verify.non_deciding_key_proof_correct`](findings.md#verify.non_deciding_key_proof_correct), a warning |
+| The deciding proof is correct and its key is symmetric: a MAC, which any holder of the key, the caller included, could have made. | [`verify.symmetric_proof`](findings.md#verify.symmetric_proof), a warning |
 | An embedded key alone, without the caller's opt-in. | [`verify.embedded_key_refused`](findings.md#verify.embedded_key_refused), an error |
 | Two embedded keys that differ, with the opt-in and no other key. | [`verify.embedded_keys_differ`](findings.md#verify.embedded_keys_differ), an error |
 | An issuer key vcrd cannot obtain, while another key decides. | [`verify.issuer_key_not_obtained`](findings.md#verify.issuer_key_not_obtained), a warning; with no other key, [`verify.issuer_method_unsupported`](findings.md#verify.issuer_method_unsupported), an error |
@@ -301,7 +302,8 @@ keys name them the same way, without the JWK: `key`, and for the embedded key
 `embedded_key`, each with its `kinds`, `method` or `location`, and `thumbprint`.
 `verify.weak_key` adds `criterion`, the weak-key test the key fails: for Ed25519,
 `small_order`; for RSA, `{"modulus_too_short": {"bits": b, "minimum": 2048}}`.
-`verify.key_too_large` adds `bits` and `limit`.
+`verify.key_too_large` adds `bits` and `limit`. `verify.symmetric_proof` adds `algorithm`,
+and its `key`, being symmetric, has no thumbprint.
 
 ### Making a key set from a credential
 

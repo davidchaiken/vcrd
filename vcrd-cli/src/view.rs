@@ -957,6 +957,21 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "bits": bits,
             "limit": limit,
         }),
+        FindingDetail::KeyTooShort {
+            algorithm,
+            bits,
+            minimum,
+        } => json!({
+            "type": "key_too_short",
+            "algorithm": algorithm,
+            "bits": bits,
+            "minimum": minimum,
+        }),
+        FindingDetail::SymmetricProof { algorithm, key } => json!({
+            "type": "symmetric_proof",
+            "algorithm": algorithm,
+            "key": key_ref(key),
+        }),
         FindingDetail::EmbeddedKeyRefused { location } => {
             json!({"type": "embedded_key_refused", "location": location})
         }

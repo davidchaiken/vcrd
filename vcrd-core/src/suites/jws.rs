@@ -3,18 +3,20 @@
 //!
 //! It verifies EdDSA over Ed25519, under two names: `Ed25519` (RFC 9864 §2.2) and `EdDSA`
 //! with an Ed25519 key (RFC 8037 §3.1); ECDSA as ES256, ES384 and ES512, over P-256,
-//! P-384 and P-521 (RFC 7518 §3.4); and RSA as RS256, RS384 and RS512 (RSASSA-PKCS1-v1_5)
-//! and PS256, PS384 and PS512 (RSASSA-PSS) (RFC 7518 §3.3, §3.5).
+//! P-384 and P-521 (RFC 7518 §3.4); RSA as RS256, RS384 and RS512 (RSASSA-PKCS1-v1_5) and
+//! PS256, PS384 and PS512 (RSASSA-PSS) (RFC 7518 §3.3, §3.5); and HMAC as HS256, HS384 and
+//! HS512 (RFC 7518 §3.2).
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
-use sha2::{Sha256, Sha384, Sha512};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
 use crate::algorithms::AlgorithmAllowlist;
 use crate::context::Context;
 use crate::document::DeclaredAlgorithm;
 use crate::finding::{Attribution, Finding, FindingDetail, Severity};
-use crate::keys::{Key, PublicKey};
+use crate::keys::{Key, PublicKey, SymmetricKey};
 use crate::registry::{KeyType, ProofInput, ProofSuite, SuiteId};
 use crate::report::{Phase, ProofOutcome};
 
@@ -33,6 +35,9 @@ const RS512: &str = "RS512";
 const PS256: &str = "PS256";
 const PS384: &str = "PS384";
 const PS512: &str = "PS512";
+const HS256: &str = "HS256";
+const HS384: &str = "HS384";
+const HS512: &str = "HS512";
 
 /// The octet length of each of R and S in an ECDSA JWS Signature, the length of the
 /// curve's order (RFC 7518 §3.4): 32 for ES256, 48 for ES384 and 66 for ES512.
@@ -74,7 +79,8 @@ impl ProofSuite for Jws {
 
     fn algorithms(&self) -> &'static [&'static str] {
         &[
-            ED25519, EDDSA, ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384, PS512,
+            ED25519, EDDSA, ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384, PS512, HS256,
+            HS384, HS512,
         ]
     }
 
@@ -248,6 +254,34 @@ impl ProofSuite for Jws {
                     key.pss_verify::<Sha512>(signing_input, signature)
                 })
             }
+            // HMAC takes a key of any length, so `new_from_slice` does not fail.
+            (HS256, Some(Key::Symmetric(key))) => {
+                hmac_sha2(HS256, Sha256::output_size(), key, signature, || {
+                    Hmac::<Sha256>::new_from_slice(key.octets()).is_ok_and(|mac| {
+                        mac.chain_update(signing_input)
+                            .verify_slice(signature)
+                            .is_ok()
+                    })
+                })
+            }
+            (HS384, Some(Key::Symmetric(key))) => {
+                hmac_sha2(HS384, Sha384::output_size(), key, signature, || {
+                    Hmac::<Sha384>::new_from_slice(key.octets()).is_ok_and(|mac| {
+                        mac.chain_update(signing_input)
+                            .verify_slice(signature)
+                            .is_ok()
+                    })
+                })
+            }
+            (HS512, Some(Key::Symmetric(key))) => {
+                hmac_sha2(HS512, Sha512::output_size(), key, signature, || {
+                    Hmac::<Sha512>::new_from_slice(key.octets()).is_ok_and(|mac| {
+                        mac.chain_update(signing_input)
+                            .verify_slice(signature)
+                            .is_ok()
+                    })
+                })
+            }
             (algorithm, Some(key)) => not_attempted(
                 Attribution::Input,
                 FindingDetail::KeyTypeMismatch {
@@ -381,6 +415,49 @@ fn rsassa(
     match verify() {
         Ok(()) => (ProofOutcome::Correct { disclosed: None }, Vec::new()),
         Err(_) => failed(FindingDetail::SignatureInvalid { algorithm }),
+    }
+}
+
+/// HS256, HS384 and HS512 (RFC 7518 §3.2): HMAC with SHA-256, SHA-384 or SHA-512, whose
+/// output is `output` octets. The key is at least as long as the output, as RFC 7518 §3.2
+/// requires ([S2]): a shorter one is `verify.key_too_short`, with no proof attempted, as a
+/// key of another type is (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04). The JWS
+/// Signature is the whole output, so a MAC of another length is `verify.signature_length`.
+/// `verify` compares the MAC as `hmac`'s documentation shows, with `Mac::verify_slice`, for
+/// RFC 7518 §3.2's comparison "in a constant-time manner": vcrd never handles the computed
+/// MAC itself (decided 2026-12-04).
+fn hmac_sha2(
+    algorithm: &'static str,
+    output: usize,
+    key: &SymmetricKey,
+    signature: &[u8],
+    verify: impl FnOnce() -> bool,
+) -> (ProofOutcome, Vec<Finding>) {
+    let minimum = output.saturating_mul(u8::BITS as usize);
+    if key.bits() < minimum {
+        return not_attempted(
+            Attribution::Input,
+            FindingDetail::KeyTooShort {
+                algorithm,
+                bits: key.bits(),
+                minimum,
+            },
+        );
+    }
+    if signature.len() != output {
+        return not_attempted(
+            Attribution::Input,
+            FindingDetail::SignatureLength {
+                algorithm,
+                expected: output,
+                found: signature.len(),
+            },
+        );
+    }
+    if verify() {
+        (ProofOutcome::Correct { disclosed: None }, Vec::new())
+    } else {
+        failed(FindingDetail::SignatureInvalid { algorithm })
     }
 }
 
@@ -616,7 +693,7 @@ mod tests {
                 "ES256K",
                 &[
                     "Ed25519", "EdDSA", "ES256", "ES384", "ES512", "RS256", "RS384", "RS512",
-                    "PS256", "PS384", "PS512"
+                    "PS256", "PS384", "PS512", "HS256", "HS384", "HS512"
                 ][..]
             )
         );
@@ -1620,6 +1697,276 @@ mod tests {
                         "{case}"
                     );
                 }
+            }
+        }
+    }
+
+    /// RFC 7515 A.1's key, as the RFC prints it, a line to a string, and its JWS Signing
+    /// Input and signature.
+    const RFC7515_A1_K: &str = concat!(
+        "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75",
+        "aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow",
+    );
+    const RFC7515_A1_SIGNING_INPUT: &str = concat!(
+        "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9",
+        ".",
+        "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFt",
+        "cGxlLmNvbS9pc19yb290Ijp0cnVlfQ",
+    );
+    const RFC7515_A1_SIGNATURE: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+    /// RFC 7520 §3.5's key, Figure 5, and §4.4's JWS Protected Header, Figure 31, and
+    /// signature, Figure 33. Its payload is §4.1's, Figure 8.
+    const RFC7520_HS256_K: &str = "hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg";
+    const RFC7520_HS256_HEADER: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsImtpZCI6IjAxOGMwYWU1LTRkOWItNDcxYi1iZmQ2LW",
+        "VlZjMxNGJjNzAzNyJ9",
+    );
+    const RFC7520_HS256_SIGNATURE: &str = "s0h6KThzkfBBBkLspW1h84VsJZFTsPPqMDA7g1Md7p0";
+
+    /// RFC 4231 §4.7 and §4.8, test cases 6 and 7: each one's data, and its HMAC-SHA-256,
+    /// HMAC-SHA-384 and HMAC-SHA-512, in hexadecimal as the RFC prints them, a line to a
+    /// string. The key of both is 131 octets of 0xaa, longer than every hash's block.
+    const RFC4231_DATA_6: &str = concat!(
+        "54657374205573696e67204c61726765",
+        "72205468616e20426c6f636b2d53697a",
+        "65204b6579202d2048617368204b6579",
+        "204669727374",
+    );
+    const RFC4231_MACS_6: [&str; 3] = [
+        concat!(
+            "60e431591ee0b67f0d8a26aacbf5b77f",
+            "8e0bc6213728c5140546040f0ee37f54",
+        ),
+        concat!(
+            "4ece084485813e9088d2c63a041bc5b4",
+            "4f9ef1012a2b588f3cd11f05033ac4c6",
+            "0c2ef6ab4030fe8296248df163f44952",
+        ),
+        concat!(
+            "80b24263c7c1a3ebb71493c1dd7be8b4",
+            "9b46d1f41b4aeec1121b013783f8f352",
+            "6b56d037e05f2598bd0fd2215d6a1e52",
+            "95e64f73f63f0aec8b915a985d786598",
+        ),
+    ];
+    const RFC4231_DATA_7: &str = concat!(
+        "54686973206973206120746573742075",
+        "73696e672061206c6172676572207468",
+        "616e20626c6f636b2d73697a65206b65",
+        "7920616e642061206c61726765722074",
+        "68616e20626c6f636b2d73697a652064",
+        "6174612e20546865206b6579206e6565",
+        "647320746f2062652068617368656420",
+        "6265666f7265206265696e6720757365",
+        "642062792074686520484d414320616c",
+        "676f726974686d2e",
+    );
+    const RFC4231_MACS_7: [&str; 3] = [
+        concat!(
+            "9b09ffa71b942fcb27635fbcd5b0e944",
+            "bfdc63644f0713938a7f51535c3a35e2",
+        ),
+        concat!(
+            "6617178e941f020d351e2f254e8fd32c",
+            "602420feb0b8fb9adccebb82461e99c5",
+            "a678cc31e799176d3860e6110c46523e",
+        ),
+        concat!(
+            "e37b6a775dc87dbaa4dfa9f96e5e3ffd",
+            "debd71f8867289865df5a32d20cdc944",
+            "b6022cac3c4982b10d5eeb55c3e4de15",
+            "134676fb6de0446065c97440fa8c6a58",
+        ),
+    ];
+
+    /// A symmetric key of these octets.
+    fn oct(octets: Vec<u8>) -> Key {
+        Key::Symmetric(crate::keys::SymmetricKey::new(octets))
+    }
+
+    /// The HMAC of `message` under `algorithm` and `key`, from `hmac` itself.
+    fn hmac_of(algorithm: &str, key: &[u8], message: &[u8]) -> Vec<u8> {
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        match algorithm {
+            "HS256" => Hmac::<Sha256>::new_from_slice(key)
+                .unwrap()
+                .chain_update(message)
+                .finalize()
+                .into_bytes()
+                .to_vec(),
+            "HS384" => Hmac::<Sha384>::new_from_slice(key)
+                .unwrap()
+                .chain_update(message)
+                .finalize()
+                .into_bytes()
+                .to_vec(),
+            "HS512" => Hmac::<Sha512>::new_from_slice(key)
+                .unwrap()
+                .chain_update(message)
+                .finalize()
+                .into_bytes()
+                .to_vec(),
+            other => panic!("{other} is not an HMAC algorithm"),
+        }
+    }
+
+    /// RFC 7515 A.1 and RFC 7520 §4.4 (HS256): each JWS verifies under its key. RFC 4231
+    /// §4.7 and §4.8: HS256, HS384 and HS512 with a key longer than every hash's block,
+    /// which HMAC hashes first (RFC 2104 §2).
+    #[test]
+    fn hmac_known_answers() {
+        let hex = |text: &str| be_octets(text, text.len() / 2);
+        let b64 = |text: &str| URL_SAFE_NO_PAD.decode(text).unwrap();
+        let mut cases = vec![
+            (
+                "HS256",
+                oct(b64(RFC7515_A1_K)),
+                RFC7515_A1_SIGNING_INPUT.as_bytes().to_vec(),
+                b64(RFC7515_A1_SIGNATURE),
+            ),
+            (
+                "HS256",
+                oct(b64(RFC7520_HS256_K)),
+                format!("{RFC7520_HS256_HEADER}.{RFC7520_PAYLOAD}").into_bytes(),
+                b64(RFC7520_HS256_SIGNATURE),
+            ),
+        ];
+        for (data, macs) in [
+            (RFC4231_DATA_6, RFC4231_MACS_6),
+            (RFC4231_DATA_7, RFC4231_MACS_7),
+        ] {
+            for (algorithm, mac) in crate::keys::HMAC_ALGORITHMS.into_iter().zip(macs) {
+                cases.push((algorithm, oct(vec![0xaa; 131]), hex(data), hex(mac)));
+            }
+        }
+        for (algorithm, key, input, mac) in &cases {
+            let (outcome, findings) = verify_key(algorithm, input, mac, key, &no_policy());
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+        }
+    }
+
+    /// [S2]: RFC 7518 §3.2 requires a key at least as long as the hash's output, 256 bits
+    /// for HS256, 384 for HS384 and 512 for HS512. A key 8 bits shorter is
+    /// `verify.key_too_short`, attributed to the input, with no proof attempted, though its
+    /// MAC is correct; a key of the minimum verifies (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-04).
+    #[test]
+    fn an_hmac_key_shorter_than_the_hash_is_refused() {
+        let input = SIGNING_INPUT.as_bytes();
+        for (algorithm, minimum) in [("HS256", 256), ("HS384", 384), ("HS512", 512)] {
+            for bits in [minimum - 8, minimum] {
+                let key = vec![7u8; bits / 8];
+                let mac = hmac_of(algorithm, &key, input);
+                let (outcome, findings) =
+                    verify_key(algorithm, input, &mac, &oct(key), &no_policy());
+                if bits == minimum {
+                    assert!(
+                        matches!(outcome, ProofOutcome::Correct { .. }),
+                        "{algorithm} {bits}: {findings:?}"
+                    );
+                    continue;
+                }
+                assert!(
+                    matches!(outcome, ProofOutcome::NotAttempted),
+                    "{algorithm} {bits}"
+                );
+                let [finding] = findings.as_slice() else {
+                    panic!("{algorithm} {bits}: {findings:?}")
+                };
+                assert_eq!(
+                    (finding.attribution, finding.severity),
+                    (Attribution::Input, Severity::Error),
+                    "{algorithm} {bits}"
+                );
+                assert!(
+                    matches!(
+                        finding.detail,
+                        FindingDetail::KeyTooShort { algorithm: a, bits: b, minimum: m }
+                            if a == algorithm && b == bits && m == minimum
+                    ),
+                    "{algorithm} {bits}: {finding:?}"
+                );
+            }
+        }
+    }
+
+    /// RFC 7518 §3.2: the JWS Signature is the HMAC's whole output, 32 octets for HS256, 48
+    /// for HS384 and 64 for HS512. A MAC one octet shorter or longer is
+    /// `verify.signature_length`, with no proof attempted.
+    #[test]
+    fn checks_an_hmacs_length() {
+        let input = SIGNING_INPUT.as_bytes();
+        for (algorithm, expected) in [("HS256", 32), ("HS384", 48), ("HS512", 64)] {
+            let key = vec![7u8; 64];
+            let mac = hmac_of(algorithm, &key, input);
+            assert_eq!(mac.len(), expected, "{algorithm}");
+            for found in [expected - 1, expected + 1] {
+                let signature: Vec<u8> = mac.iter().copied().chain([0]).take(found).collect();
+                let (outcome, findings) = verify_key(
+                    algorithm,
+                    input,
+                    &signature,
+                    &oct(key.clone()),
+                    &no_policy(),
+                );
+                assert!(
+                    matches!(outcome, ProofOutcome::NotAttempted),
+                    "{algorithm} {found}"
+                );
+                let [finding] = findings.as_slice() else {
+                    panic!("{algorithm} {found}: {findings:?}")
+                };
+                assert!(
+                    matches!(
+                        finding.detail,
+                        FindingDetail::SignatureLength { algorithm: a, expected: e, found: f }
+                            if a == algorithm && e == expected && f == found
+                    ),
+                    "{algorithm} {found}: {finding:?}"
+                );
+            }
+        }
+    }
+
+    /// Any one octet of the signing input or of the MAC changed: `verify.signature_invalid`,
+    /// with each HMAC algorithm.
+    #[test]
+    fn rejects_an_hmac_with_any_octet_changed() {
+        let input = SIGNING_INPUT.as_bytes();
+        let key = vec![7u8; 64];
+        let changed = |bytes: &[u8], i: usize| {
+            let mut bytes = bytes.to_vec();
+            bytes[i] ^= 1;
+            bytes
+        };
+        for algorithm in crate::keys::HMAC_ALGORITHMS {
+            let mac = hmac_of(algorithm, &key, input);
+            let (outcome, findings) =
+                verify_key(algorithm, input, &mac, &oct(key.clone()), &no_policy());
+            assert!(
+                matches!(outcome, ProofOutcome::Correct { .. }),
+                "{algorithm}: {findings:?}"
+            );
+            let mut cases: Vec<(Vec<u8>, Vec<u8>)> = (0..input.len())
+                .map(|i| (changed(input, i), mac.clone()))
+                .collect();
+            cases.extend((0..mac.len()).map(|i| (input.to_vec(), changed(&mac, i))));
+            for (i, (input, mac)) in cases.iter().enumerate() {
+                let (outcome, findings) =
+                    verify_key(algorithm, input, mac, &oct(key.clone()), &no_policy());
+                assert!(
+                    matches!(outcome, ProofOutcome::Incorrect),
+                    "{algorithm} {i}"
+                );
+                assert_eq!(
+                    error_codes(&findings),
+                    ["verify.signature_invalid"],
+                    "{algorithm} {i}"
+                );
             }
         }
     }
