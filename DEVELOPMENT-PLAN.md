@@ -1183,6 +1183,24 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   `verify.symmetric_proof`, the known answers, HMAC in both generators, the fixtures, the
   configuration and its table; (c) the records, citing `hmac` 0.13.0 and `digest` 0.11.3
   by file and function.
+- *Found in round (b).* The runner adds `verify.symmetric_proof`, in `key_reports`, not
+  the suite: a suite proves one key at a time and never learns which key decides. Making
+  `hmac` a dependency left the lockfile's packages as they were, but added `hmac` to
+  vcrd-core's and vcrd-cli's lists of dependencies in it. The HMAC key set pairs' `kid`s are
+  absolute URLs under the issuer, such as `https://issuer.example/keys/hs256`, since a URL
+  issuer's `kid` must be absolute (`inspect.kid_not_absolute` is an error); each still
+  gives `inspect.kid_without_thumbprint`, a warning, since VC-JOSE-COSE §4.2 recommends a
+  thumbprint and an `oct` key has none. The configurations' check in
+  `vcrd-cli/tests/debugging.rs` expands a configuration's own pickers, such as **vcrd:
+  hmac**'s, as well as the input picker. A test holds round (a)'s padded keys to `hmac`'s
+  own: each pair of keys that `SymmetricKey::one_key` takes for one key under an algorithm
+  gives the same MAC under it (`hmac_equivalent_keys_give_the_same_mac`). `fixtures/algorithm-confusion.jwt`'s MAC is checked to verify when the issuer's
+  public key is taken as the secret, since vcrd refuses the fixture on key type before it
+  computes any MAC, so its own test would pass with a wrong one.
+- *Found in round (c).* Round (a) made `oct` members the worst case for the loops over a
+  key set's members, which are quadratic: 460 ms, optimized, for a set of them at the
+  limit. `vcrd-core/tests/key_set_timing.rs`, run on demand by `make test-timing`, measures
+  it, and milestone 3's note on those loops records the numbers.
 
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
@@ -1252,17 +1270,25 @@ VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names,
 source and license tracked. Property tests: base64url and JWS split/join round trips, and
 the depth prescan agreeing with `serde_json`'s rejection at 128. The performance tripwire
 and a `criterion` baseline (REQUIREMENTS §11).
-*Quadratic loops over a key set's members* (noted 2026-11-24): `KeySet::kids_repeated`
-and `KeySet::keys_repeated`, and `keys::add_members` and `keys::choose_caller_key`, each
-marked "Quadratic in the members" in its comment. `Limits::max_key_set_bytes` bounds them:
-measured on 2026-11-24 with a debug build, `vcrd verify` of the curated example with sets
-of `oct` members, each with its own `k` and `kid`, took 0.01 s for 400, 0.02 s for 800 and
-0.09 s for 1,600 (61,791 bytes, near the 64 KiB default); the sets were made with
-`jq -cn --argjson n 1600 '{keys: [range(0; $n) | {kty: "oct", k: "k\(.)", kid: "i\(.)"}]}'`.
-Left quadratic at least until this milestone (decided 2026-11-25), and perhaps past the
-first release: when the configuration file lets the limit be raised, decide whether to
-make them linear, with maps keyed by `kid` and key type, by key, and by member, or to cap
-the number of members; either way, give the performance tripwire a key set at the limit.
+*Quadratic loops over a key set's members* (noted 2026-11-24, measured again 2026-12-11):
+`KeySet::kids_repeated`, `KeySet::public_keys_repeated` and `KeySet::hmac_keys_repeated`
+(through `repeated_positions`), and `keys::add_members` (through `join` and
+`join_symmetric`) and `keys::choose_caller_key`, each marked "Quadratic in the …" in its
+comment. `Limits::max_key_set_bytes` bounds them. `vcrd-core/tests/key_set_timing.rs`,
+which `make test-timing` runs on demand, optimized, times verify, the set's reading
+included, with sets it makes at a quarter, a half and all of the limit, and holds the set
+at the limit to one second. On the maintainer's Mac on 2026-12-11, 680, 1,363 and 2,728
+`oct` members holding 16-bit keys, under an HS256 MAC, took 28, 113 and 460 ms, four times
+as long with each doubling; 204, 409 and 819 Ed25519 members, under an Ed25519 signature,
+took 10, 16 and 30 ms. `oct` members have been the worst case since milestone 2's slice 8,
+whose round (a) compares their keys under RFC 2104's padding; which loop takes the time is
+not measured. The first measurement, of 2026-11-24, with a debug build of `vcrd` and sets
+of `oct` members that vcrd then refused by type (0.09 s for 1,600), predates that. Left
+quadratic at least until this milestone (decided 2026-11-25), and perhaps past the first
+release: when the configuration file lets the limit be raised, decide whether to make them
+linear, with maps keyed by `kid` and key type, by key, and by member, or to cap the number
+of members; either way, give the performance tripwire a key set at the limit, as the
+timing test makes them.
 
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.

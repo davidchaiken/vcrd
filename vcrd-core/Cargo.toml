@@ -71,3 +71,8 @@ required-features = ["vc-jose", "jws"]
 [[test]]
 name = "key_set_properties"
 required-features = ["vc-jose", "jws"]
+
+# Needs a format and a suite. Ignored: `make test-timing` runs it.
+[[test]]
+name = "key_set_timing"
+required-features = ["vc-jose", "jws"]

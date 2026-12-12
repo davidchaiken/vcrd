@@ -955,7 +955,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** The key cannot bind a signature to a message, so vcrd refuses it, and makes
   no proof with it. The key is the issuer's `did:key`, a `did:key` that `kid` names, or the
   header's `jwk`: one check, wherever the key came from. A weak key in the caller's key
-  set is `verify.key_set_weak_key`.
+  set is `verify.key_set_weak_key`, and an HMAC key shorter than its algorithm allows is
+  `verify.key_too_short`.
 - **Attribution and severity.** `input`, `error`; a `warning` when the key does not decide,
   as when the caller's own key overrides the issuer key (`--allow-key-override`).
 - **Detail.** `key`: the key, named as `key_provenance.keys` names it, by its `kinds`,

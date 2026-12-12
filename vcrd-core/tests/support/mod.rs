@@ -64,7 +64,7 @@ pub fn other_jwk() -> Value {
 }
 
 /// An Ed25519 key that signs nothing, one for each `n`, as a JWK.
-pub fn unused_jwk(n: u8) -> Value {
+pub fn unused_jwk(n: usize) -> Value {
     jwk_of(&seeded(&format!("vcrd-core verify tests: unused {n}")))
 }
 
