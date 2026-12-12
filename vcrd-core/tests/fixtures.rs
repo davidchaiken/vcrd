@@ -103,10 +103,12 @@ fn a_verifier_without_a_minimum_accepts_the_short_rsa_key() {
     );
 }
 
-/// `algorithm-confusion.jwt`'s MAC is a correct HS256 one keyed with its issuer's Ed25519
-/// public key: a verifier that took that key as the HMAC secret would accept it, so that
-/// its test exercises vcrd's binding of HS256 to an `oct` key, not a MAC that fails for some
-/// other reason (ARCHITECTURE §8).
+/// Shows that `algorithm-confusion.jwt` is a potentially valid attack: its MAC verifies when the
+/// issuer's Ed25519 public key is used as the HS256 secret, so a verifier that makes that
+/// mistake would accept the credential. vcrd refuses the fixture on key type before it computes
+/// any MAC, so `hs256_with_the_issuers_public_key_is_a_key_type_mismatch`
+/// (vcrd-cli/tests/verify.rs) would pass even if the MAC were wrong. This test is what
+/// shows that the MAC vcrd refuses is one that would otherwise verify (ARCHITECTURE §8).
 #[test]
 fn a_verifier_that_takes_the_public_key_as_the_secret_accepts_the_confused_mac() {
     use hmac::{Hmac, KeyInit as _, Mac as _};
