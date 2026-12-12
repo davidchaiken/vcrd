@@ -1,0 +1,52 @@
+# Builds the debugging guide's image, docker/debugging/Dockerfile, on x86_64
+# (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-12; ARCHITECTURE §10 [G2]).
+#
+# A build fetches what the image pins: Ubuntu's base image by digest, its apt snapshot,
+# CodeLLDB's package by SHA-256, and the toolchain rust-toolchain.toml names; its last
+# step runs CodeLLDB's lldb and lldb's Python. So it shows that each pin still resolves,
+# and that the x86_64 stage builds, which a Mac does not build. It does not show that
+# lldb displays vcrd's values correctly: that check is milestone 6's maintenance
+# document's.
+#
+# A workflow of its own, since a path filter applies to a whole workflow; so ci-ok does
+# not wait for it, and a network failure here never blocks a merge. ci.yml's rules apply
+# here too: no pull_request_target, a read-only token, GitHub-owned actions pinned to a
+# full commit SHA, and a Makefile target for the job.
+name: debugging image
+
+on:
+  pull_request:
+    paths:
+      - "docker/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/debugging-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docker/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/debugging-image.yml"
+  schedule:
+    # Weekly, an hour after ci.yml's run, so that a pin that stops resolving is noticed
+    # before the guide is needed. A failure is emailed to whoever last changed this line.
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build docker/debugging/Dockerfile
+        run: make debug-image

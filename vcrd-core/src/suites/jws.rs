@@ -1236,6 +1236,28 @@ mod tests {
         "6GYmJUAfmWjwZ6oD4ifKo8DYM-X72Eaw",
     );
 
+    /// RFC 7520 §3.1's P-521 public key, Figure 1: its coordinates, as the RFC prints them,
+    /// a line to a string.
+    const RFC7520_P521_X: &str = concat!(
+        "AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9",
+        "A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt",
+    );
+    const RFC7520_P521_Y: &str = concat!(
+        "AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVy",
+        "SsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1",
+    );
+
+    /// RFC 7520 §4.3's JWS Protected Header and JWS Signature (ES512), Figures 24 and 26.
+    const RFC7520_ES512_HEADER: &str = concat!(
+        "eyJhbGciOiJFUzUxMiIsImtpZCI6ImJpbGJvLmJhZ2dpbnNAaG9iYml0b24uZX",
+        "hhbXBsZSJ9",
+    );
+    const RFC7520_ES512_SIGNATURE: &str = concat!(
+        "AE_R_YZCChjn4791jSQCrdPZCNYqHXCTZH0-JZGYNlaAjP2kqaluUIIUnC9qvb",
+        "u9Plon7KRTzoNEuT4Va2cmL1eJAQy3mtPBu_u_sDDyYjnAMDxXPn7XrT0lw-kv",
+        "AD890jl8e2puQens_IEKBpHABlsbEPX6sFY8OcGDqoRuBomu9xQ2",
+    );
+
     /// A big-endian integer from its base64url octets.
     fn uint(text: &str) -> rsa::BoxedUint {
         rsa::BoxedUint::from_be_slice_vartime(&URL_SAFE_NO_PAD.decode(text).unwrap())
@@ -1367,6 +1389,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// RFC 7520 §4.3 (ES512), with §3.1's public key: the JWS verifies. ECDSA's signature
+    /// is random, so §4.3's can only be verified, as RFC 7515 A.4's.
+    #[test]
+    fn rfc7520_es512_known_answer() {
+        let jwk = format!(
+            r#"{{"kty":"EC","crv":"P-521","x":"{RFC7520_P521_X}","y":"{RFC7520_P521_Y}"}}"#
+        );
+        let key = crate::keys::Jwk::parse(
+            &crate::Json::parse(jwk.as_bytes()).unwrap(),
+            &crate::Limits::default(),
+        )
+        .unwrap()
+        .key
+        .unwrap();
+        let signing_input = format!("{RFC7520_ES512_HEADER}.{RFC7520_PAYLOAD}");
+        let signature = URL_SAFE_NO_PAD.decode(RFC7520_ES512_SIGNATURE).unwrap();
+        let (outcome, findings) = verify_bytes(
+            "ES512",
+            signing_input.as_bytes(),
+            &signature,
+            &key,
+            &no_policy(),
+        );
+        assert!(
+            matches!(outcome, ProofOutcome::Correct { .. }),
+            "{findings:?}"
+        );
     }
 
     /// RFC 7515 A.2 (RS256), A.3 (ES256) and A.4 (ES512): each JWS verifies under its JWK's
@@ -1689,6 +1740,38 @@ mod tests {
                 let case = format!("{algorithm} salt {salt_length}");
                 if salt_length == hash_length {
                     assert!(matches!(outcome, ProofOutcome::Correct { .. }), "{case}");
+                } else {
+                    assert!(matches!(outcome, ProofOutcome::Incorrect), "{case}");
+                    assert_eq!(
+                        error_codes(&findings),
+                        ["verify.signature_invalid"],
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RFC 7515 §10.6: an RSASSA-PKCS1-v1_5 signature names its hash function (RFC 8017
+    /// §9.2's DigestInfo), and a verifier must make sure that it is the one `alg` names.
+    /// vcrd verifies with the hash `alg` names, never with one the signature names, so a
+    /// signature under each RS or PS algorithm is `verify.signature_invalid` under each of
+    /// the others, with the same key. PSS uses its one hash in both roles (RFC 7518 §3.5).
+    #[test]
+    fn an_rsa_signature_is_incorrect_under_another_rsa_algorithm() {
+        let key = rfc7520_key();
+        let input = SIGNING_INPUT.as_bytes();
+        for signed in RSA_ALGORITHMS {
+            let signature = rsa_sign(signed, input, None);
+            for declared in RSA_ALGORITHMS {
+                let (outcome, findings) =
+                    verify_bytes(declared, input, &signature, &key, &no_policy());
+                let case = format!("signed {signed}, declared {declared}");
+                if declared == signed {
+                    assert!(
+                        matches!(outcome, ProofOutcome::Correct { .. }),
+                        "{case}: {findings:?}"
+                    );
                 } else {
                     assert!(matches!(outcome, ProofOutcome::Incorrect), "{case}");
                     assert_eq!(

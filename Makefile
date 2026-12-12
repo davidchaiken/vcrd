@@ -8,6 +8,8 @@
 #   make test-powerset  every combination of vcrd-core's features: required in CI,
 #                       left out of make ci-ok
 #   make test-timing    the timing tests, optimized, on demand: in no CI job
+#   make debug-image    the debugging guide's image, which its own workflow builds:
+#                       not in ci-ok
 #   make clean         our crates' build output; dependencies and tools stay
 #   make clean-build    all build output, lints-fire's included; tools stay
 #   make clean-all      everything, the tools included
@@ -23,7 +25,7 @@ CARGO_AUDIT_VERSION := 0.22.2
 TOOLS := target/tools
 
 .PHONY: help ci-ok fmt test lints-fire supply-chain latest-stable test-powerset \
-	test-timing tools-hack tools-supply-chain clean clean-build clean-all
+	test-timing debug-image tools-hack tools-supply-chain clean clean-build clean-all
 
 help:
 	@echo "make ci-ok          fmt, test, lints-fire and supply-chain, as CI's ci-ok requires"
@@ -32,6 +34,7 @@ help:
 	@echo "make latest-stable  the non-blocking job, on the latest stable toolchain"
 	@echo "make test-powerset  every combination of vcrd-core's features (CI requires it; ci-ok here does not run it)"
 	@echo "make test-timing    the timing tests, optimized, on demand (no CI job runs them)"
+	@echo "make debug-image    build the debugging guide's image (its own workflow; not in ci-ok)"
 	@echo "make tools-hack | tools-supply-chain    build the tools into $(TOOLS)"
 	@echo "make clean          our crates' build output; dependencies and tools stay"
 	@echo "make clean-build    all build output, lints-fire's included; tools stay"
@@ -68,6 +71,13 @@ test-powerset: tools-hack
 # One test at a time, so that neither slows the other.
 test-timing:
 	cargo test -p vcrd-core --release --test key_set_timing -- --ignored --nocapture --test-threads=1
+
+# The debugging guide's image (docs/debugging.md, "From the command line"), built as the
+# guide builds it, for the platform of the machine that runs it. The debugging-image
+# workflow runs it on x86_64 when the image's inputs change, and weekly; no job ci-ok
+# needs waits for it (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-12).
+debug-image:
+	docker build -f docker/debugging/Dockerfile -t vcrd-debug .
 
 # cargo install does nothing when the version asked for is already installed.
 tools-hack:

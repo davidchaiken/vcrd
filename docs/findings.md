@@ -221,9 +221,12 @@ repository; neither has a dated copy, so each is linked where it is published no
   of strict base64url, or not a point; an EC `x` or `y` that is not strict base64url of
   its curve's coordinate length, or not a point on the curve; or an RSA `n` or `e` that is
   not strict base64url in the fewest octets, a leading zero octet included, or values RFC
-  8017 does not allow: an even `n`, or an `e` that is even, below 3, or not less than `n`.
+  8017 does not allow: an even `n`, or an `e` that is even, below 3, or not less than `n`;
+  or, for any key type, a member the thumbprint covers that holds a quotation mark, a
+  reverse solidus or a control character, which JSON must escape, so that [RFC 7638]
+  defines no thumbprint for the key.
 - **Standard.** [RFC 7515] §4.1.3; [RFC 7517] §4; [RFC 7518] §2 and §6; [RFC 8037] §2;
-  [RFC 8017] §3.1.
+  [RFC 8017] §3.1; [RFC 7638] §3.3.
 - **Remedy.** The issuer must fix the header. A `symmetric` key in a credential is
   exposed to every reader of it, and anything it protects can be forged.
 
@@ -683,7 +686,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** None.
 - **Standard.** [RFC 7515] §5.2, which tells a verifier to reject an algorithm it does not
-  accept; [RFC 7518] §3.6 defines `none`. vcrd's rule is [ARCHITECTURE] §8.
+  accept; [RFC 7518] §3.6 defines `none`, and says that an implementation must not accept
+  an unsecured JWS by default, nor let an application accept them all at once. vcrd
+  accepts no unsecured JWS, and no option changes that. IANA's registry lists `none` as deprecated.
+  vcrd's rule is [ARCHITECTURE] §8.
 - **Remedy.** The credential is not signed. Obtain a signed one.
 
 ### <a id="verify.algorithm_unsupported"></a>`verify.algorithm_unsupported`
@@ -778,7 +784,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   the algorithm names. For RSA, [RFC 7518] §3.3 with [RFC 8017] §8.2.2 (RSASSA-PKCS1-v1_5),
   and §3.5 with [RFC 8017] §8.1.2 (RSASSA-PSS, with MGF1 on the same hash and a salt as
   long as the hash's output). A PSS signature with a salt of another length is this
-  finding too. For HMAC, [RFC 7518] §3.2, compared with `hmac`'s `Mac::verify_slice`, as
+  finding too, and so is a signature under another RS or PS algorithm: vcrd verifies with
+  the hash `alg` names, never with the one an RSASSA-PKCS1-v1_5 signature names
+  ([RFC 7515] §10.6). For HMAC, [RFC 7518] §3.2, compared with `hmac`'s `Mac::verify_slice`, as
   its documentation shows, for the comparison "in a constant-time manner" §3.2 requires.
 - **Remedy.** Any change to a segment invalidates the signature, re-encoding included.
   Compare `key_provenance` with the key the issuer says it signed with.
@@ -912,7 +920,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `{"key_length": {"expected": n, "found": m}}`: the key has the wrong length for its
     codec; a P-256, P-384 or P-521 key is a compressed point, 33, 49 or 67 bytes, so an
     uncompressed one is this;
-  - `point_invalid`: the key is not a point on the curve, or not in compressed form;
+  - `point_invalid`: the key is not a point on the curve, or not in compressed form: its
+    first octet is not `0x02` or `0x03` (SEC 1 v2.0 §2.3.4);
   - `point_not_canonical`: the key is a point, encoded other than as [RFC 8032] §5.1.3
     requires, so that the same point would have another `did:key` and thumbprint.
 - **Standard.** [did:key] v0.9: the Create algorithm's step 3, the Decode Public Key
@@ -1125,7 +1134,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `key_invalid`: the parameters do not decode to a key, such as an Ed25519 `x` that is
     not a point, an RSA `n` with a leading zero octet, or an `oct` key's `k` that is not
     strict base64url, with padding, stray trailing bits or the standard alphabet's `+`
-    and `/`, so that one key has one spelling;
+    and `/`, so that one key has one spelling; or a parameter the thumbprint covers that
+    holds a character JSON must escape, for which [RFC 7638] §3.3 defines no thumbprint;
   - `{"modulus_too_large": {"bits": b, "limit": l}}`: an RSA modulus `b` bits long, over
     the caller's limit `l`, 4096 bits by default, which vcrd does not build.
 - **Standard.** [RFC 7517] §5: an implementation should ignore a member whose `kty` it

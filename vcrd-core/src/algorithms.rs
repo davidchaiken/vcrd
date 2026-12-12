@@ -9,7 +9,8 @@ use std::fmt;
 
 /// The JWS algorithms of IANA's "JSON Web Signature and Encryption Algorithms" registry
 /// (<https://www.iana.org/assignments/jose/jose.xhtml>), in its order, read on
-/// 2026-11-28 from the page last updated 2026-11-16: the entries whose usage location is
+/// 2026-11-28 and again on 2026-12-11, in milestone 2's review, from the page last updated
+/// 2026-11-16: the entries whose usage location is
 /// `alg` and whose description is a signature or MAC algorithm. No column of the
 /// registry separates JWS from JWE, both being `alg`, so the JWE key-management names,
 /// the `enc` names, and WebCrypto's `JWK` names (`RS1` and `HS1`, prohibited) are left
@@ -44,7 +45,7 @@ pub const JWS_ALGORITHMS: &[&str] = &[
 
 /// When vcrd read the registry. A caller error names it, so that a name registered since
 /// explains itself.
-pub const JWS_ALGORITHMS_READ: &str = "2026-11-28";
+pub const JWS_ALGORITHMS_READ: &str = "2026-12-11";
 
 /// Always rejected, and never a policy question (ARCHITECTURE §8), so never allowed.
 const NONE: &str = "none";

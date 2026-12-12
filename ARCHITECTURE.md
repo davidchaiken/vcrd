@@ -979,7 +979,9 @@ compares; another encoding of the same point would give another `did:key` and th
 A P-256, P-384 or P-521 key is a compressed SEC1 point (SEC 1 v2.0 §2.3.3), the form
 did:key v0.9's table gives and the multicodec registry names: an uncompressed point is
 refused for its length, and an x not less than the field's modulus, or not on the curve,
-as not a point. A compressed point has one encoding, so the key has one `did:key` and,
+as not a point. So is a first octet other than `0x02` or `0x03` (SEC 1 v2.0 §2.3.4 step
+2.3), such as `0x05`, a "compact" point of x alone that `sec1` 0.8.1 reads at the same
+length (found in milestone 2's review). A compressed point has one encoding, so the key has one `did:key` and,
 through its JWK, one thumbprint. The Source column says where each code comes from: the
 codes did:key v0.9's table lists, or the multicodec registry's table, which vcrd follows
 for P-521 as an extension of the method.
@@ -1021,6 +1023,12 @@ and 2026-12-04):
   so that the members' order does not show; `verify.key_set_key_repeated` names them when
   the set is read, with the algorithms under which they are one key. A header's `jwk`
   with `kty` `oct` is `inspect.jwk_invalid`: RFC 7515 §4.1.3 makes `jwk` a public key.
+- Of any key type, a member the thumbprint covers is not a key when it holds a quotation
+  mark, a reverse solidus or a control character, which JSON must escape: RFC 7638 §3.3
+  defines no thumbprint for it, and no key type's values hold one (`key_invalid`; found
+  in milestone 2's review). RFC 7638 §3.3 explains, "This is not expected to limit the
+  applicability of this specification, in practice, as the members of JWK representations
+  are not expected to use any of these characters."
 
 ### The provenance record
 
@@ -1235,12 +1243,12 @@ mechanism and its status:
 | false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; RSA keys since milestone 2's slice 7, which only the RS and PS algorithms take, and `oct` keys since slice 8, which only the HS algorithms take, with HS256 keyed with an issuer's public key by `fixtures/algorithm-confusion.jwt` |
 | false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time, and two different keys with correct proofs by `fixtures/different-keys-correct.jwt` |
 | false success through a weak key | per-algorithm criteria at resolution, HMAC's minimum in the suite; strict verification | §8 | implemented for EdDSA, ECDSA and RSA, for every key source; tested by `fixtures/weak-key.jwt`, `small-order-r.jwt` and `weak-key-rsa.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source. HMAC's minimum since milestone 2's slice 8, for the key set, the one source of symmetric keys; tested by `fixtures/weak-key-hs256.jwt` and in `vcrd-core/src/suites/jws.rs` for each HS algorithm |
-| false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | designed; in the prototype |
+| false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | implemented since milestone 1; every check and reason documented, tested by `vcrd-cli/tests/not_evaluated_reference.rs`, and each check's listing by `vcrd-core/tests/inspect.rs` |
 | verification steered to fetch key material from an attacker-chosen location | the blocking rule stops verify on a dangerous inspect failure | §4 | designed; no case implemented |
-| crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | designed; the prototype's limits were misordered |
+| crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | implemented since milestone 1: the size and depth limits checked before the credential is parsed, and before the key set is, tested by `vcrd-core/tests/parse.rs` and `fixtures/deep-nesting.jwt`; `unsafe_code` forbidden, and `panic`, `unwrap_used`, `expect_used` and `indexing_slicing` denied outside tests, by the workspace's lints |
 | resource exhaustion, including RDF canonicalization | structural limits; a canonicalization budget | §4 | partial; canonicalization deferred with Data Integrity |
 | JSON-LD context substitution | pinned context cache; an unpinned context reported loudly | — | deferred with Data Integrity |
-| leakage of claim values through output | masked by default; every reveal recorded; canary test | §7 | designed |
+| leakage of claim values through output | masked by default; every reveal recorded; canary test | §7 | implemented since milestone 1, tested by `vcrd-cli/tests/redaction.rs` and `output.rs`; a symmetric key's `k` masked too, since milestone 2's slice 8 |
 | network attacks: interception, SSRF, redirects | HTTPS only, resolved-address checks, size and redirect caps (REQUIREMENTS §12) | — | deferred; no network code yet |
 
 ## 10. Open and deferred items
@@ -1263,7 +1271,7 @@ valid.
   and in §2. Where the implementation changed a dependency without changing vcrd's
   functionality, remove it from REQUIREMENTS, and either record it here if the change is
   significant or leave a comment in the code.
-- **[D3] Documentation clean-up before release. Applies to permanent markdown documents
+- **[D3] Documentation clean-up before release.** Applies to permanent markdown documents
   and comments in code, but not to documents that record the development process in
   `docs/reviews`. In addition to removing references to the prototype [D1], remove
   references to milestones. Work to be done in the future should refer to subsequent
@@ -1420,16 +1428,16 @@ change.
   6: the 0.14 line, `p256`, `p384` and `p521` 0.14.0 on `ecdsa` 0.17.0 and
   `elliptic-curve` 0.14.3, which share `sha2` 0.11 with `ed25519-dalek` 3, with no crate
   in two versions (§2). It fixes [C1]'s `p521` issues.
-- **[C3] Extend algorithm coverage.** REQUIREMENTS §10 asks for coverage as broad as
-  practical. The prototype verified EdDSA, ES256, ES512, RS256, and HS256. Decided
-  2026-11-13 (DEVELOPMENT-PLAN.md, milestone 2): every signature algorithm of RFC 7518
-  §3.1 but `none`; ES256K a named follow-on, [C4]; Ed448 not planned, chosen as a
-  convenient example of an unsupported algorithm because it is rarely used, and to be
-  supported if it becomes widely adopted or a user asks for it. ES256, ES384 and
-  ES512 are verified since milestone 2's slice 6, the RS and PS families since slice 7,
-  and the HS family since slice 8. The fixture for an unsupported algorithm,
-  `fixtures/alg-ed448.jwt`, needs one that stays unsupported: when Ed448 is supported,
-  the fixture moves to another algorithm.
+- ~~**[C3] Extend algorithm coverage.** REQUIREMENTS §10 asks for coverage as broad as
+  practical. The prototype verified EdDSA, ES256, ES512, RS256, and HS256.~~ Resolved in
+  milestone 2. Decided 2026-11-13 (DEVELOPMENT-PLAN.md, milestone 2): every signature
+  algorithm of RFC 7518 §3.1 but `none`; ES256K a named follow-on, [C4]; Ed448 not
+  planned, chosen as a convenient example of an unsupported algorithm because it is
+  rarely used, and to be supported if it becomes widely adopted or a user asks for it.
+  ES256, ES384 and ES512 are verified since milestone 2's slice 6, the RS and PS
+  families since slice 7, and the HS family since slice 8; ML-DSA is [C5]. The fixture
+  for an unsupported algorithm, `fixtures/alg-ed448.jwt`, needs one that stays
+  unsupported: when Ed448 is supported, the fixture moves to another algorithm.
 - **[C4] ES256K** (RFC 8812), left out of milestone 2's coverage (DEVELOPMENT-PLAN.md,
   milestone 2, decided 2026-11-13). It would add `k256` (0.14.0, the generation of
   `p256`), another crate for [C1]; and whether RFC 8812 allows a signature whose S is in

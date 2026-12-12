@@ -870,7 +870,9 @@ pub enum JwkProblem {
     MemberMissing { member: &'static str },
     /// An Ed25519 key's `x` is not 32 bytes of strict base64url, or not a point; or an EC
     /// key's `x` or `y` is not strict base64url of its curve's coordinate length, or the
-    /// two are not a point on the curve (RFC 7518 §6.2.1.2–6.2.1.3).
+    /// two are not a point on the curve (RFC 7518 §6.2.1.2–6.2.1.3); or a member the
+    /// thumbprint covers holds a character JSON must escape, for which RFC 7638 §3.3
+    /// defines no thumbprint.
     KeyInvalid,
 }
 
@@ -892,7 +894,8 @@ pub enum KeySetMemberProblem {
     /// (RFC 7517 §4.2–4.5).
     ParameterInvalid { parameter: &'static str },
     /// The parameters do not decode to a key, such as an Ed25519 `x` that is not a point,
-    /// or an EC `x` shorter than its curve's coordinates.
+    /// an EC `x` shorter than its curve's coordinates, or a required parameter with a
+    /// character JSON must escape, for which RFC 7638 §3.3 defines no thumbprint.
     KeyInvalid,
     /// An RSA modulus longer than `Limits::max_rsa_modulus_bits`: a value out of the
     /// supported range (RFC 7517 §5; DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-01).

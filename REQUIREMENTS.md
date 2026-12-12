@@ -1192,11 +1192,14 @@ defines differently; where standards disagree with one another, the entry below 
 which definition vcrd follows and lists the others. Each standard's terminology is
 checked for such conflicts when the standard comes into scope (§11).
 
+- **Algorithm allowlist** — the algorithms the caller lets verification accept (§10).
+  An algorithm it excludes is a policy rejection, distinct from one vcrd does not
+  support. RFC 8725 §3.1 asks a library to let the caller specify such a set.
 - **Attribution** — which party a finding is attributed to: the input, the caller's
   policy, vcrd's own limits, or the environment (§6). Determines exit-code precedence
   (§8).
-- **Caller-supplied key** — key material the caller passes in, through the API, a CLI
-  argument or a configuration file (§10).
+- **Caller-supplied key** — key material the caller passes in, as a *key set*, through
+  the API, a CLI argument or a configuration file (§10).
 - **CBOR** — Concise Binary Object Representation, the binary serialization mdoc/mDL
   credentials use in place of JSON.
 - **Correct**, **incorrect**, **not attempted** — a proof's result with one *proof key*:
@@ -1294,7 +1297,13 @@ checked for such conflicts when the standard comes into scope (§11).
     encoding has it. VC-JOSE-COSE says they MUST NOT be present.
 - **Key provenance** — each key a result involves, the kinds of key it is and where each
   came from, its proof's result, and which key is the deciding proof key (§10).
+- **Key set** — a JWK Set (RFC 7517 §5) the caller supplies: its *members* are JWKs, and
+  the caller-supplied key is chosen among them by the header's `kid`. Its order means
+  nothing (§10).
 - **KMS** — Key Management Service.
+- **MAC** — Message Authentication Code: a value computed with a *symmetric key*, such as
+  an HMAC (RFC 2104), which a JWS carries as its JWS Signature. It shows only that one of
+  the key's holders made it (RFC 7515 §10.5).
 - **mDL** — mobile driver's license.
 - **mdoc** — the ISO 18013-5 "mobile document" CBOR-encoded credential format that mDLs
   are an instance of.
@@ -1322,14 +1331,18 @@ checked for such conflicts when the standard comes into scope (§11).
 - **RDFC-1.0** — RDF Dataset Canonicalization 1.0, the W3C canonicalization spec used by
   JSON-LD Data Integrity proofs.
 - **Refused** — of a key: one vcrd will not let decide the outcome, because of a property
-  of the key (weak, not a signing key, or a type vcrd does not support) or because it is an
-  *embedded key* alone and the caller has not opted in (§10).
+  of the key (weak, larger than the caller's limit, not a signing key, or a type vcrd does
+  not support), because the caller's own key set member excludes the algorithm, or
+  because it is an *embedded key* alone and the caller has not opted in (§10).
 - **SBOM** — Software Bill of Materials.
 - **SD-JWT / SD-JWT VC** — Selective Disclosure JWT / Selective Disclosure JWT
   Verifiable Credential.
 - **SPDX** — Software Package Data Exchange, the license-identifier format used in
   `Cargo.toml`'s `license` field.
 - **SSRF** — Server-Side Request Forgery.
+- **Symmetric key** — a secret key the signer and the verifier share, such as an `oct`
+  JWK's, used to compute a *MAC*. Only the caller's key set supplies one, since a key a
+  credential carries is public (§10).
 - **Trust evaluation** — deciding whether a verified credential should be relied upon for
   a particular use. Outside vcrd's scope (§1, §4). The W3C VC Data Model 2.0 calls this
   *validation*. Checking an issuer against a trust anchor the caller supplies is not
@@ -1362,6 +1375,10 @@ checked for such conflicts when the standard comes into scope (§11).
   a status list.
 - **VP** — Verifiable Presentation.
 - **WASM** — WebAssembly.
+- **Weak key** — key material that cannot bind a signature to a message, such as an
+  Ed25519 key of small order or an RSA modulus shorter than 2048 bits: refused when the
+  key is resolved, and reported by name (§10). An HMAC key shorter than its hash's output
+  is reported as too short instead.
 - **WHATWG** — the Web Hypertext Application Technology Working Group, whose URL Standard
   VCDM 2.0 cites as the definition of a URL.
 - **XSD** — XML Schema Definition, the W3C language whose datatypes (XML Schema 1.1 Part 2)
