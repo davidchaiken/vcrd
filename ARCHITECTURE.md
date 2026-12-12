@@ -1271,7 +1271,7 @@ valid.
   and in §2. Where the implementation changed a dependency without changing vcrd's
   functionality, remove it from REQUIREMENTS, and either record it here if the change is
   significant or leave a comment in the code.
-- **[D3] Documentation clean-up before release. Applies to permanent markdown documents
+- **[D3] Documentation clean-up before release.** Applies to permanent markdown documents
   and comments in code, but not to documents that record the development process in
   `docs/reviews`. In addition to removing references to the prototype [D1], remove
   references to milestones. Work to be done in the future should refer to subsequent
