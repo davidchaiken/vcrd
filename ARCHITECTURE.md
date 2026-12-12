@@ -162,8 +162,9 @@ linked and unused.
 |---|---|---|---|
 | `ed25519-dalek` | 3.0.0 | none stated | stated for signing, which vcrd does not do |
 | `curve25519-dalek` | 5.1.0 | none stated; part of 4.1.3 formally verified, with Verus | constant-time unless marked variable-time, believed to hold in the compiled code on x86_64 |
-| `p256`, `p384`, `p521` | 0.14.0 | "never been independently audited" | designed for it, with `subtle` and constant-time formulas; the generated assembly not assessed |
-| `ecdsa` | 0.17.0 | "never been independently audited" | left to the curve crates |
+| `p256`, `p384` | 0.14.0 | "never been independently audited" | designed for it, with `subtle` and constant-time formulas; the generated assembly not assessed |
+| `p521` | 0.14.1 | "never been independently audited" | as `p256`. 0.14.0, yanked, is affected by RUSTSEC-2026-0662 (2026-12-09) through `ecdsa` 0.17.0: deterministic signing of a prehash of 66 octets or more can reuse a nonce and reveal the private key. vcrd only verifies, which the advisory leaves unaffected |
+| `ecdsa` | 0.17.1 | "never been independently audited" | left to the curve crates; 0.17.0, yanked, is the cause of RUSTSEC-2026-0662 (the `p521` row) |
 | `elliptic-curve` | 0.14.3 | none stated | none stated |
 | `primeorder` | 0.14.0 | "never been independently audited" | as `p256` |
 | `primefield` | 0.14.0 | none stated | none stated |
