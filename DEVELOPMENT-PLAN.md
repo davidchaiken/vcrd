@@ -35,7 +35,7 @@ refer to ARCHITECTURE §10. Milestone sizes are unequal: milestones 1 and 5 are 
 | 0 Skeleton | buildable workspace, CI, repository hardening | [P3] [P4] |
 | 1 Thin slice | `vcrd inspect`/`verify` on a VC-JOSE-COSE credential, Ed25519, `did:key` | [S3] [S4] [S5] [S6] [S7] [G1] |
 | 2 Keys and algorithms | RFC 7518's signature algorithms, caller keys, embedded-key precedence, allowlist, full provenance, Linux debugging | [S1] [S2] [C1] [C2] [C3] [Q4] [G2] |
-| 3 CLI contract | config file, env, designations, `formats`/`suites`, man pages, fuzz, coverage, limits corpus, a VCDM 2.0 §7.1 result | [Q2] [Q7] [T2] [T5] [T6] |
+| 3 CLI contract | config file, env, designations, `formats`/`suites`, man pages, fuzz, coverage, limits corpus, a VCDM 2.0 §7.1 result; Rust 1.101, from milestone 2 | [Q2] [Q7] [T2] [T5] [T6] |
 | 4 Presentations | `vp+jwt` with enveloped credentials, challenge/domain; JWS JSON serialization | [F1] |
 | 5 Data Integrity | `eddsa-rdfc-2022`, `eddsa-jcs-2022`, pinned contexts, canonicalization budget, VCDM 1.1's JWT encoding | [Q1] [T1] [F2] |
 | 6 Release 0.1.0 | community files, semver-checks, differential harness, distribution | [P1] [P2] [P5] [P6] [T4] [T7] [D1] [D2] |
@@ -456,7 +456,8 @@ which lldb matters change with it.
 - *[G2].* In an Ubuntu container, from a committed `Dockerfile` with the image pinned by
   digest, by command line with `rust-lldb`, not in VS Code; after slice 3.
 - *Rust 1.101.* If milestone 2 is otherwise done before 1.101 is stable, the task moves to
-  milestone 3.
+  milestone 3. Moved on 2026-12-12, when slice 9 merged (PR #30) with 1.101 due on
+  2026-12-24: milestone 3's scope has it, and slice 10 is not built in this milestone.
 - *Slices*, one pull request each: (1) the rules in one function; (2) each key and its
   proof in the result; (3) caller-supplied keys and the two opt-ins, with Ed25519; (4)
   [G2]; (5) the allowlist; (6) ECDSA, with [C1] and [C2]; (7) RSA, with [S1] and [Q4]; (8)
@@ -1311,6 +1312,17 @@ hash construction chosen and labeled provisional (REQUIREMENTS §16 item 18 stay
 `vcrd formats` and `vcrd suites`. Man pages and completions from `clap`. [Q2] decided.
 `--algorithms` gains its configuration-file default, as REQUIREMENTS §10 asks (noted
 2026-11-28, milestone 2's slice 5).
+*Rust 1.101* (moved from milestone 2 on 2026-12-12, its slice 10): when 1.101 is stable,
+scheduled for 2026-12-24, the toolchain pin moved to it and the debugging guide run again
+on macOS, as milestone 2's scope and its "Decided 2026-11-25, before slice 4" describe:
+the Step Outs of `keys::resolve`, `runner::embedded_proof`, `keys::add_members` and
+`keys::choose_caller_key` with CodeLLDB's Variables view open, which at 1.99.1 made its
+memory grow without bound, before rust-lang/rust#165113; and whether a stock lldb still
+shows slice 4's enums as a variant they do not hold. If one does, research the problem
+upstream before considering a report of vcrd's own; if none does, the image takes its
+lldb from Ubuntu's archive again, CodeLLDB's package leaves `docker/debugging/Dockerfile`,
+and the guide's sentences on which lldb matters change with it. The maintainer runs every
+debugger and container command.
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
 `text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
@@ -1503,7 +1515,7 @@ while features are being added. The tasks known so far:
   development is active, with the non-blocking latest-stable CI job as early warning. Each
   move runs the debugging guide again, since the lldb formatters come with the toolchain,
   and checks whether a stock lldb now shows the enums slice 4 found wrong. If one does,
-  CodeLLDB's package leaves the image (milestone 2, the Rust 1.101 task).
+  CodeLLDB's package leaves the image (milestone 3, the Rust 1.101 task).
 - *The debugging image*: its apt snapshot time, its base image's digest and its CodeLLDB
   version moved together, and the debugging guide run again (milestone 2, slice 4).
   CodeLLDB on the maintainer's Mac updates itself in VS Code, so the image's version falls

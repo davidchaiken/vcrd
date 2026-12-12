@@ -227,7 +227,7 @@ correctly on both platforms, so the image, `docker/debugging/Dockerfile`, takes 
 from CodeLLDB's Linux package, pinned by its SHA-256. The command line got what an expert
 needs: an lldb that works and the first session, on both platforms; the check of lldb's
 output was dropped on 2026-11-28, for milestone 6's maintenance document. The Rust 1.101
-task (slice 10) looks at the enums again.
+task, slice 10 until it moved to milestone 3 on 2026-12-12, looks at the enums again.
 
 **A CI job for the debugging image** (decided 2026-12-12). A build-only job, in a
 workflow of its own, `.github/workflows/debugging-image.yml`, which runs

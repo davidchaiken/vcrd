@@ -45,7 +45,7 @@ RUN apt-get update \
 # Apple's show some enums that carry data as a variant they do not hold; CodeLLDB's
 # shows them correctly (docs/debugging.md). If a stock lldb comes to show them
 # correctly, the image takes its lldb from Ubuntu's archive again (DEVELOPMENT-PLAN.md,
-# milestone 2, the Rust 1.101 task). Each package is pinned by the SHA-256 its
+# milestone 3, the Rust 1.101 task). Each package is pinned by the SHA-256 its
 # release page gives, and ADD fails if the download differs. BuildKit, Docker's
 # builder, runs only the stages the last one depends on, so only the package for the
 # platform being built is downloaded. It is mounted where it is unpacked, so that it
