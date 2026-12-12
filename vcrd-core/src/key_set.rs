@@ -4,13 +4,16 @@
 
 use std::fmt;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use crate::context::Limits;
 use crate::finding::{
     Attribution, Finding, FindingDetail, JwkProblem, KeySetMemberProblem, MemberRef, Severity,
     WeakKeyCriterion,
 };
 use crate::json::{self, Json};
-use crate::keys::{Jwk, PRIVATE_MEMBERS, PublicKey, Unusable};
+use crate::keys::{HMAC_ALGORITHMS, Jwk, PRIVATE_MEMBERS, PublicKey, SymmetricKey, Unusable};
 use crate::redact::ClaimValue;
 use crate::registry::KeyType;
 use crate::report::Phase;
@@ -102,8 +105,9 @@ pub(crate) enum MemberKey {
     /// An asymmetric key's public parameters, and the key, when vcrd can use it. Boxed,
     /// as it is many times the size of the other variant.
     Public(Box<Jwk>),
-    /// A symmetric key (RFC 7518 §6.4). `k` is a secret, which vcrd does not yet use.
-    Symmetric { k: ClaimValue },
+    /// A symmetric key (RFC 7518 §6.4): `k` as written, which the result shows only as the
+    /// caller's designations allow, and the key it encodes.
+    Symmetric { k: ClaimValue, key: SymmetricKey },
 }
 
 /// A member RFC 7517 §5 says to ignore, and why.
@@ -367,7 +371,8 @@ impl KeySet {
                 ),
             })
             .collect();
-        details.extend(self.keys_repeated());
+        details.extend(self.public_keys_repeated());
+        details.extend(self.hmac_keys_repeated());
         details.sort_by_key(|(index, _)| *index);
         details
             .into_iter()
@@ -382,42 +387,82 @@ impl KeySet {
             .collect()
     }
 
-    /// Each key that two or more members hold, from its first member.
-    ///
-    /// Quadratic in the members, which `Limits::max_key_set_bytes` bounds
-    /// (DEVELOPMENT-PLAN.md, milestone 3, noted 2026-11-24).
-    fn keys_repeated(&self) -> Vec<(usize, FindingDetail)> {
-        let mut repeated = Vec::new();
-        for (position, member) in self.members.iter().enumerate() {
-            if self
-                .members
-                .iter()
-                .take(position)
-                .any(|m| m.same_key(member))
-            {
-                continue;
-            }
-            let holders: Vec<MemberRef> = self
-                .members
-                .iter()
-                .filter(|m| m.same_key(member))
-                .map(KeySetMember::reference)
-                .collect();
-            if holders.len() > 1 {
-                let thumbprint = match &member.key {
-                    MemberKey::Public(jwk) => Some(jwk.thumbprint.clone()),
-                    MemberKey::Symmetric { .. } => None,
+    /// Each public key that two or more members hold, by thumbprint, from its first member.
+    /// Quadratic in the members, through [`repeated_positions`].
+    fn public_keys_repeated(&self) -> Vec<(usize, FindingDetail)> {
+        let public: Vec<(&KeySetMember, &str)> = self
+            .members
+            .iter()
+            .filter_map(|m| match &m.key {
+                MemberKey::Public(jwk) => Some((m, jwk.thumbprint.as_str())),
+                MemberKey::Symmetric { .. } => None,
+            })
+            .collect();
+        let thumbprints: Vec<&str> = public.iter().map(|&(_, thumbprint)| thumbprint).collect();
+        repeated_positions(&thumbprints)
+            .into_iter()
+            .filter_map(|group| {
+                let &(first, thumbprint) = public.get(*group.first()?)?;
+                let members = group
+                    .iter()
+                    .filter_map(|&p| public.get(p))
+                    .map(|(m, _)| m.reference())
+                    .collect();
+                let detail = FindingDetail::KeySetKeyRepeated {
+                    thumbprint: Some(thumbprint.to_owned()),
+                    members,
+                    algorithms: None,
                 };
-                repeated.push((
-                    member.index,
-                    FindingDetail::KeySetKeyRepeated {
-                        thumbprint,
-                        members: holders,
-                    },
-                ));
+                Some((first.index, detail))
+            })
+            .collect()
+    }
+
+    /// Each set of `oct` members that hold one key under some HMAC algorithm, with the
+    /// algorithms under which they do, from its first member: HMAC makes different `k` one
+    /// key when their block keys are equal (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-04). Members with the same `k` hold one key under every HMAC
+    /// algorithm. Quadratic in the members, through [`repeated_positions`].
+    fn hmac_keys_repeated(&self) -> Vec<(usize, FindingDetail)> {
+        let symmetric: Vec<(&KeySetMember, &SymmetricKey)> = self
+            .members
+            .iter()
+            .filter_map(|m| match &m.key {
+                MemberKey::Symmetric { key, .. } => Some((m, key)),
+                MemberKey::Public(_) => None,
+            })
+            .collect();
+        // Each set of members, by position in `symmetric`, with its algorithms.
+        let mut groups: Vec<(Vec<usize>, Vec<&'static str>)> = Vec::new();
+        for algorithm in HMAC_ALGORITHMS {
+            let block_keys: Vec<Option<Vec<u8>>> = symmetric
+                .iter()
+                .map(|(_, key)| key.hmac_block_key(algorithm))
+                .collect();
+            for group in repeated_positions(&block_keys) {
+                match groups.iter_mut().find(|(earlier, _)| *earlier == group) {
+                    Some((_, algorithms)) => algorithms.push(algorithm),
+                    None => groups.push((group, vec![algorithm])),
+                }
             }
         }
-        repeated
+        groups
+            .into_iter()
+            .filter_map(|(group, algorithms)| {
+                let members: Vec<MemberRef> = group
+                    .iter()
+                    .filter_map(|&p| symmetric.get(p))
+                    .map(|(m, _)| m.reference())
+                    .collect();
+                let first = members.first()?.index;
+                let detail = FindingDetail::KeySetKeyRepeated {
+                    thumbprint: None,
+                    members,
+                    algorithms: Some(algorithms),
+                };
+                Some((first, detail))
+            })
+            .collect()
     }
 }
 
@@ -435,7 +480,7 @@ impl KeySetMember {
     pub(crate) fn same_key(&self, other: &KeySetMember) -> bool {
         match (&self.key, &other.key) {
             (MemberKey::Public(a), MemberKey::Public(b)) => a.thumbprint == b.thumbprint,
-            (MemberKey::Symmetric { k: a }, MemberKey::Symmetric { k: b }) => a == b,
+            (MemberKey::Symmetric { k: a, .. }, MemberKey::Symmetric { k: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -471,6 +516,27 @@ impl KeySetMember {
             },
         }
     }
+}
+
+/// The positions of the values that appear more than once in `values`: one group for
+/// each such value, in the order of its first appearance.
+///
+/// Quadratic in the values, each a member of the key set, which `Limits::max_key_set_bytes`
+/// bounds (DEVELOPMENT-PLAN.md, milestone 3, noted 2026-11-24).
+fn repeated_positions<T: PartialEq>(values: &[T]) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    for (position, value) in values.iter().enumerate() {
+        if values.iter().take(position).any(|earlier| earlier == value) {
+            continue;
+        }
+        let group: Vec<usize> = (0..values.len())
+            .filter(|&p| values.get(p) == Some(value))
+            .collect();
+        if group.len() > 1 {
+            groups.push(group);
+        }
+    }
+    groups
 }
 
 /// One member of `keys`, or why RFC 7517 §5 says to ignore it. The member is a JWK,
@@ -526,13 +592,30 @@ fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, Ig
     };
     let symmetric = json.get("kty").and_then(Json::as_str) == Some("oct");
     let key = if symmetric {
-        match json.get("k") {
-            Some(Json::Scalar(k)) if k.as_str().is_some() => MemberKey::Symmetric { k: k.clone() },
+        let (k, text) = match json.get("k") {
+            Some(Json::Scalar(k)) => match k.as_str() {
+                Some(text) => (k, text),
+                None => {
+                    return Err(ignored(KeySetMemberProblem::ParameterMissing {
+                        parameter: "k",
+                    }));
+                }
+            },
             _ => {
                 return Err(ignored(KeySetMemberProblem::ParameterMissing {
                     parameter: "k",
                 }));
             }
+        };
+        // Strict base64url (RFC 7518 §6.4.1; RFC 7515 §2): `URL_SAFE_NO_PAD` refuses
+        // padding, stray trailing bits and any other alphabet, so that one key has one
+        // spelling (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04).
+        let Ok(octets) = URL_SAFE_NO_PAD.decode(text) else {
+            return Err(ignored(KeySetMemberProblem::KeyInvalid));
+        };
+        MemberKey::Symmetric {
+            k: k.clone(),
+            key: SymmetricKey::new(octets),
         }
     } else {
         let jwk = Jwk::parse(json, limits).map_err(|problem| {
@@ -881,9 +964,9 @@ mod tests {
         assert!(matches!(&member.key, MemberKey::Public(jwk) if jwk.key.is_ok()));
     }
 
-    /// An `oct` member is kept, though vcrd cannot yet use it (DEVELOPMENT-PLAN.md,
-    /// milestone 2, decided 2026-11-16); its `k` is the key, not a private parameter. An
-    /// asymmetric key's private parameters are noted, to be reported.
+    /// An `oct` member is kept (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-16); its
+    /// `k` is the key, not a private parameter. An asymmetric key's private parameters are
+    /// noted, to be reported.
     #[test]
     fn an_oct_member_is_kept_and_private_parameters_are_noted() {
         let text = format!(
@@ -897,7 +980,7 @@ mod tests {
         let [oct, private] = set.members.as_slice() else {
             panic!("two members kept: {set:?}")
         };
-        assert!(matches!(&oct.key, MemberKey::Symmetric { k } if k.as_str() == Some(K)));
+        assert!(matches!(&oct.key, MemberKey::Symmetric { k, .. } if k.as_str() == Some(K)));
         assert!(oct.private_parameters.is_empty());
         assert_eq!(private.private_parameters, ["d"]);
         assert_eq!(
@@ -907,6 +990,129 @@ mod tests {
                 kid: None,
                 problem: KeySetMemberProblem::ParameterMissing { parameter: "k" },
             }]
+        );
+    }
+
+    /// An `oct` member's `k` is strict base64url (RFC 7518 §6.4.1; RFC 7515 §2), with no
+    /// padding, no stray trailing bits and only the URL-safe alphabet, so that one key has
+    /// one spelling; any other is a key RFC 7517 §5 says to ignore. It is decoded when the
+    /// set is read, and an empty `k` is a key of 0 bits (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-04).
+    #[test]
+    fn an_oct_members_k_is_strict_base64url() {
+        // Each `k`, and the octets it encodes when it is strict base64url.
+        let cases: [(&str, Option<&[u8]>); 7] = [
+            (K, Some(b"secret key material")),
+            ("", Some(b"")),
+            ("-_8", Some(&[0xfb, 0xff])),
+            ("c2VjcmV0IGtleSBtYXRlcmlhbA==", None),
+            // `K` with its last character's unused bits not zero.
+            ("c2VjcmV0IGtleSBtYXRlcmlhbB", None),
+            // "-_8" in the standard alphabet.
+            ("+/8", None),
+            ("c2Vj cmV0", None),
+        ];
+        let members: Vec<String> = cases
+            .iter()
+            .map(|(k, _)| format!(r#"{{"kty": "oct", "k": "{k}"}}"#))
+            .collect();
+        let set = parse(&format!(r#"{{"keys": [{}]}}"#, members.join(", "))).unwrap();
+        for (index, (k, expected)) in cases.iter().enumerate() {
+            let kept = set.members.iter().find(|m| m.index == index);
+            let ignored = set.ignored.iter().find(|m| m.index == index);
+            match expected {
+                Some(octets) => {
+                    let Some(MemberKey::Symmetric { key, .. }) = kept.map(|m| &m.key) else {
+                        panic!("{k:?} kept: {set:?}")
+                    };
+                    assert_eq!(key.octets(), *octets, "{k:?}");
+                    assert_eq!(key.bits(), octets.len() * 8, "{k:?}");
+                    assert!(ignored.is_none(), "{k:?}");
+                }
+                None => {
+                    assert!(kept.is_none(), "{k:?}: {set:?}");
+                    assert_eq!(
+                        ignored.map(|m| &m.problem),
+                        Some(&KeySetMemberProblem::KeyInvalid),
+                        "{k:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// HMAC treats some different `k` as the same key (RFC 2104 §2), and which ones depends
+    /// on the hash: its block is 64 octets for SHA-256 and 128 for SHA-384 and SHA-512.
+    /// When the set is read, `verify.key_set_key_repeated` names the members holding one
+    /// key and the algorithms under which they do (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-04). Members holding one public key are named with no algorithms.
+    #[test]
+    fn hmac_equivalent_members_are_named_with_their_algorithms() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use sha2::{Digest, Sha256, Sha512};
+        const ALL: &[&str] = &["HS256", "HS384", "HS512"];
+        let appended = |octets: &[u8]| [octets, &[0]].concat();
+        let (a, b, c, d, e) = (
+            [0x61u8; 32],
+            [0x62u8; 64],
+            [0x63u8; 129],
+            [0x64u8; 16],
+            [0x65u8; 129],
+        );
+        let keys: [Vec<u8>; 10] = [
+            // Padded alike under every hash.
+            a.to_vec(),
+            appended(&a),
+            // Padded alike under SHA-384 and SHA-512; the second, longer than SHA-256's
+            // block, is hashed under SHA-256.
+            b.to_vec(),
+            appended(&b),
+            // Hashed under SHA-256 to the second.
+            c.to_vec(),
+            Sha256::digest(c).to_vec(),
+            // Hashed under SHA-512 to the second.
+            e.to_vec(),
+            Sha512::digest(e).to_vec(),
+            // The same `k` twice.
+            d.to_vec(),
+            d.to_vec(),
+        ];
+        let mut members: Vec<String> = keys
+            .iter()
+            .map(|key| {
+                let k = URL_SAFE_NO_PAD.encode(key);
+                format!(r#"{{"kty": "oct", "k": "{k}"}}"#)
+            })
+            .collect();
+        let public = format!(r#"{{"kty": "OKP", "crv": "Ed25519", "x": "{X}"}}"#);
+        members.extend([public.clone(), public]);
+        let set = parse(&format!(r#"{{"keys": [{}]}}"#, members.join(", "))).unwrap();
+        let named: Vec<(Vec<usize>, Option<Vec<&str>>)> = set
+            .findings()
+            .iter()
+            .map(|finding| match &finding.detail {
+                FindingDetail::KeySetKeyRepeated {
+                    members,
+                    algorithms,
+                    ..
+                } => (
+                    members.iter().map(|m| m.index).collect(),
+                    algorithms.clone(),
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (vec![0, 1], Some(ALL.to_vec())),
+                (vec![2, 3], Some(vec!["HS384", "HS512"])),
+                (vec![4, 5], Some(vec!["HS256"])),
+                (vec![6, 7], Some(vec!["HS512"])),
+                (vec![8, 9], Some(ALL.to_vec())),
+                (vec![10, 11], None),
+            ]
         );
     }
 

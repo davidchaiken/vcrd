@@ -695,8 +695,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   implements.
 - **Standard.** [RFC 7515] §4.1.1, which requires a verifier to understand `alg`;
   [REQUIREMENTS] §10.
-- **Remedy.** Use a verifier that implements `declared`. vcrd's algorithms grow in
-  milestone 2, and ES256K is a named follow-on ([ARCHITECTURE] §10 [C3], [C4]).
+- **Remedy.** Use a verifier that implements `declared`. ES256K is a named follow-on
+  ([ARCHITECTURE] §10 [C3], [C4]).
 
 ### <a id="verify.algorithm_not_allowed"></a>`verify.algorithm_not_allowed`
 
@@ -739,8 +739,9 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Detail.** `algorithm`: as the header names it. `key_type`: the key's `kty` and `crv`.
   `expected`: each `kty` and `crv` the algorithm's definition names, whether or not vcrd
   implements it.
-- **Standard.** [RFC 7518] §3.3 and §3.5 bind RS256 to RS512 and PS256 to PS512 to an
-  RSA key, §3.4 each ECDSA algorithm to one curve, and §6 defines the key types;
+- **Standard.** [RFC 7518] §3.2 binds HS256 to HS512 to an `oct` key, §3.3 and §3.5
+  RS256 to RS512 and PS256 to PS512 to an RSA key, §3.4 each ECDSA algorithm to one
+  curve, and §6 defines the key types;
   [RFC 8037] §3.1 and [RFC 9864] §2.2 the EdDSA ones. [RFC 8725] §3.1 has each key
   used with exactly one algorithm. [ARCHITECTURE] §8.
 - **Remedy.** The credential's algorithm does not fit its key. Obtain the credential
@@ -759,7 +760,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   not the DER encoding (ASN.1's Distinguished Encoding Rules, ITU-T X.690) that X.509 and
   most libraries use: a sequence of two integers whose length varies, 70 to 72 bytes for
   P-256. For RS256 to RS512 and PS256 to PS512, [RFC 8017] §8.2.2 and §8.1.2, step 1: the
-  signature is as long as the key's modulus, 256 bytes for a 2048-bit key.
+  signature is as long as the key's modulus, 256 bytes for a 2048-bit key. For HS256 to
+  HS512, [RFC 7518] §3.2: the MAC is the HMAC's whole output, 32, 48 or 64 bytes.
 - **Remedy.** Check that the third segment is the whole signature, that the algorithm is
   the one the issuer used, and, for ECDSA, that the signer did not write DER.
 
@@ -776,7 +778,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   the algorithm names. For RSA, [RFC 7518] §3.3 with [RFC 8017] §8.2.2 (RSASSA-PKCS1-v1_5),
   and §3.5 with [RFC 8017] §8.1.2 (RSASSA-PSS, with MGF1 on the same hash and a salt as
   long as the hash's output). A PSS signature with a salt of another length is this
-  finding too.
+  finding too. For HMAC, [RFC 7518] §3.2, compared with `hmac`'s `Mac::verify_slice`, as
+  its documentation shows, for the comparison "in a constant-time manner" §3.2 requires.
 - **Remedy.** Any change to a segment invalidates the signature, re-encoding included.
   Compare `key_provenance` with the key the issuer says it signed with.
 
@@ -952,7 +955,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** The key cannot bind a signature to a message, so vcrd refuses it, and makes
   no proof with it. The key is the issuer's `did:key`, a `did:key` that `kid` names, or the
   header's `jwk`: one check, wherever the key came from. A weak key in the caller's key
-  set is `verify.key_set_weak_key`.
+  set is `verify.key_set_weak_key`, and an HMAC key shorter than its algorithm allows is
+  `verify.key_too_short`.
 - **Attribution and severity.** `input`, `error`; a `warning` when the key does not decide,
   as when the caller's own key overrides the issuer key (`--allow-key-override`).
 - **Detail.** `key`: the key, named as `key_provenance.keys` names it, by its `kinds`,
@@ -984,6 +988,24 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Remedy.** A caller that expects keys this long can raise
   `Limits::max_rsa_modulus_bits`; no flag changes it before milestone 3's configuration
   file.
+
+### <a id="verify.key_too_short"></a>`verify.key_too_short`
+
+- **Meaning.** The key is shorter than the declared algorithm requires, so no proof is
+  made with it: for HS256, HS384 and HS512, an `oct` key shorter than the hash's output,
+  256, 384 or 512 bits. It is checked where the algorithm is bound to the key, not when the
+  key set is read, since whether a key is too short depends on the algorithm: a 128-bit
+  `oct` key serves A128KW. A short key with zero octets appended meets the minimum, and
+  vcrd cannot tell it from a random key that ends in zero octets.
+- **Attribution and severity.** `input`, `error`, as `verify.key_type_mismatch` is,
+  reported for the deciding proof key. The key is not refused: its `proof` is
+  `not_attempted`, and a member holding it is as one whose key did not sign.
+- **Detail.** `algorithm`: the declared algorithm. `bits`: the key's size in bits.
+  `minimum`: the least size the algorithm allows, in bits.
+- **Standard.** [RFC 7518] §3.2: "A key of the same size as the hash output (for instance,
+  256 bits for "HS256") or larger MUST be used with this algorithm." [ARCHITECTURE] §10
+  [S2]; the decision of 2026-12-04 ([DEVELOPMENT-PLAN.md], milestone 2).
+- **Remedy.** The issuer and its verifiers share a key at least `minimum` bits long.
 
 ### <a id="verify.embedded_key_refused"></a>`verify.embedded_key_refused`
 
@@ -1046,8 +1068,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 ### <a id="verify.non_deciding_key_proof_correct"></a>`verify.non_deciding_key_proof_correct`
 
 - **Meaning.** The proof with a key that is not the deciding proof key is correct, though
-  it does not count toward the outcome: whoever signed holds that key's private key.
-  Where that is key substitution, `verify.embedded_key_proof_correct` is reported
+  it does not count toward the outcome: whoever signed holds that key's private key, or,
+  for a symmetric key, whoever made the MAC holds the key. Where that is key substitution, `verify.embedded_key_proof_correct` is reported
   instead; where it is the key of a key set member that is not eligible, the member's own
   finding says so instead (`verify.caller_key_excluded`,
   `verify.key_set_kid_not_header_kid` or `verify.caller_key_alg_alias`).
@@ -1062,6 +1084,25 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Remedy.** Nothing fails because of it. It says what the credential's signature
   establishes beside the outcome: a trust layer that accepts this key on other grounds,
   or a caller that opts in to it, would find the signature correct.
+
+### <a id="verify.symmetric_proof"></a>`verify.symmetric_proof`
+
+- **Meaning.** The deciding proof is correct, and its key is symmetric: the proof is a
+  MAC, under HS256, HS384 or HS512. A correct MAC establishes only that some holder of the
+  key made it, the caller included, and no one but a holder can check it. Whether the
+  issuer made it is a trust layer's question: a holder that knows the key is shared with
+  the issuer alone, and that did not make the credential itself, can take the issuer as
+  its origin. It never fails verify.
+- **Attribution and severity.** `input`, which chose a MAC; `warning`.
+- **Detail.** `algorithm`: the declared algorithm. `key`: the deciding key, named as
+  `key_provenance.keys` names it, by its `kinds` and `members`; it has no thumbprint,
+  which would be a hash of the secret.
+- **Standard.** [RFC 7515] §10.5: "Validation of a MAC only provides corroboration that
+  the message was generated by one of the parties that knows the symmetric MAC key", and
+  "MAC validation cannot be used to prove origination to a third party." The decision of
+  2026-12-06 ([DEVELOPMENT-PLAN.md], milestone 2).
+- **Remedy.** None needed: it says what the proof establishes. A proof that others can
+  check is a signature, by a private key.
 
 ### <a id="verify.key_set_member_ignored"></a>`verify.key_set_member_ignored`
 
@@ -1082,7 +1123,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   - `{"parameter_invalid": name}`: `kid`, `alg` or `use` is not a string, or `key_ops`
     is not an array of strings;
   - `key_invalid`: the parameters do not decode to a key, such as an Ed25519 `x` that is
-    not a point, or an RSA `n` with a leading zero octet;
+    not a point, an RSA `n` with a leading zero octet, or an `oct` key's `k` that is not
+    strict base64url, with padding, stray trailing bits or the standard alphabet's `+`
+    and `/`, so that one key has one spelling;
   - `{"modulus_too_large": {"bits": b, "limit": l}}`: an RSA modulus `b` bits long, over
     the caller's limit `l`, 4096 bits by default, which vcrd does not build.
 - **Standard.** [RFC 7517] §5: an implementation should ignore a member whose `kty` it
@@ -1143,13 +1186,22 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** One key appears in two or more members of the key set passed with
   `--key-set`. The key is listed once in `key_provenance.keys`, with every member holding
   it. Reported once per verify, before the proof's findings, whatever `--key-set-checks`
-  says: it is confusing, not wrong.
+  says: it is confusing, not wrong. `oct` members hold one key under an HMAC algorithm
+  when HMAC makes their keys one, though their `k` differ: a `k` and the same `k` with
+  zero octets appended, up to the hash's block of 64 octets for SHA-256 and 128 for
+  SHA-384 and SHA-512, or a `k` longer than the block and its hash. The key listed for an
+  HMAC proof is then the shortest spelling, its length the one HS256, HS384 and HS512's
+  minimum checks.
 - **Attribution and severity.** `policy`, `warning`.
 - **Detail.** `thumbprint`: the key's RFC 7638 thumbprint; `null` for an `oct` key, whose
   thumbprint would be a hash of the secret. `members`: each member holding it, by `index`
-  and `kid`.
-- **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. The decision of 2026-11-24
-  ([DEVELOPMENT-PLAN.md], milestone 2).
+  and `kid`. `algorithms`: for `oct` members, the HMAC algorithms under which they hold
+  one key, such as `["HS384", "HS512"]`; `null` for a public key, one key under every
+  algorithm. Members that hold one key under some algorithms and another set under
+  others are named once for each set.
+- **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. [RFC 2104] §2: a key no longer
+  than the hash's block is padded with zero octets, and a longer one is hashed first. The
+  decisions of 2026-11-24 and 2026-12-04 ([DEVELOPMENT-PLAN.md], milestone 2).
 - **Remedy.** Keep one member for the key, with the parameters meant for it.
 
 ### <a id="verify.key_set_kid_not_header_kid"></a>`verify.key_set_kid_not_header_kid`
@@ -1241,8 +1293,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** The caller-supplied key, the key every eligible member of the key set
   holds when none gives a correct proof, is of a type vcrd cannot use, such as an Ed448
-  key with `EdDSA`, or an `oct` key, in this release: the key is refused,
-  `refused: type_unsupported`. A refused caller-supplied key may still decide, so that no
+  key with `EdDSA`: the key is refused, `refused: type_unsupported`. A refused caller-supplied key may still decide, so that no
   other key can.
 - **Attribution and severity.** `vcrd`, `error` when the key decides; a `warning` when the
   issuer key decides instead, and `verify.caller_key_not_issuer_key` is the error.
@@ -1431,6 +1482,7 @@ give the names alone. Each entry gives:
 [JSON-LD 1.1]: https://www.w3.org/TR/2020/REC-json-ld11-20200716/
 [multicodec table]: https://github.com/multiformats/multicodec/blob/master/table.csv
 [REQUIREMENTS]: ../REQUIREMENTS.md
+[RFC 2104]: https://www.rfc-editor.org/rfc/rfc2104
 [RFC 3339]: https://www.rfc-editor.org/rfc/rfc3339
 [RFC 7515]: https://www.rfc-editor.org/rfc/rfc7515
 [RFC 7517]: https://www.rfc-editor.org/rfc/rfc7517

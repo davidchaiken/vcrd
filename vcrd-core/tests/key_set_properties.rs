@@ -45,7 +45,7 @@ mod helpers {
         fn jwk(&self) -> Value {
             let mut jwk = match self.key {
                 Key::Signer => issuer_jwk(),
-                Key::Unused(n) => unused_jwk(n),
+                Key::Unused(n) => unused_jwk(n.into()),
                 Key::Ed448 => ed448_jwk(),
                 Key::Oct => oct_jwk(),
             };

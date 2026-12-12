@@ -439,6 +439,16 @@ pub enum FindingDetail {
         bits: usize,
         limit: usize,
     },
+    /// The key is shorter than the declared algorithm requires: for HS256, HS384 and HS512,
+    /// the hash's output (RFC 7518 §3.2; ARCHITECTURE §10 [S2]). No proof is made with it,
+    /// as with a key of a type the algorithm does not take (DEVELOPMENT-PLAN.md, milestone
+    /// 2, decided 2026-12-04).
+    KeyTooShort {
+        algorithm: &'static str,
+        /// The key's size in bits.
+        bits: usize,
+        minimum: usize,
+    },
     /// The only key on offer is one the credential carries about itself, which vcrd
     /// uses only on the caller's opt-in (REQUIREMENTS §10). Attributed to caller
     /// policy.
@@ -468,6 +478,12 @@ pub enum FindingDetail {
     /// substitution, where the deciding proof is not correct, is
     /// `EmbeddedKeyProofCorrect` instead.
     NonDecidingKeyProofCorrect { key: Box<KeyRef>, why: NotDeciding },
+    /// The deciding proof is correct and its key is symmetric: any holder of the key, the
+    /// caller included, could have made the MAC, and no one but a holder can check it (RFC
+    /// 7515 §10.5). What the proof establishes, for a trust layer, not a defect. A warning
+    /// attributed to the input, which chose a MAC (DEVELOPMENT-PLAN.md, milestone 2,
+    /// decided 2026-12-06).
+    SymmetricProof { algorithm: String, key: Box<KeyRef> },
     /// A member of the caller's key set that RFC 7517 §5 says to ignore. A warning
     /// attributed to caller policy.
     KeySetMemberIgnored {
@@ -515,6 +531,10 @@ pub enum FindingDetail {
         /// Absent for a symmetric key: it would be a hash of the secret.
         thumbprint: Option<String>,
         members: Vec<MemberRef>,
+        /// For symmetric keys, the HMAC algorithms under which the members hold one key,
+        /// which RFC 2104 §2 makes of different `k` (DEVELOPMENT-PLAN.md, milestone 2,
+        /// decided 2026-12-04); absent for a public key, one key under every algorithm.
+        algorithms: Option<Vec<&'static str>>,
     },
     /// A member of the caller's key set whose key's proof is correct has a `kid` that is
     /// not the header's, resolved as inspect resolves it. Attributed to caller policy:
@@ -684,6 +704,8 @@ impl FindingDetail {
             FindingDetail::DidKeyNotForSigning { .. } => "verify.did_key_not_for_signing",
             FindingDetail::WeakKey { .. } => "verify.weak_key",
             FindingDetail::KeyTooLarge { .. } => "verify.key_too_large",
+            FindingDetail::KeyTooShort { .. } => "verify.key_too_short",
+            FindingDetail::SymmetricProof { .. } => "verify.symmetric_proof",
             FindingDetail::EmbeddedKeyRefused { .. } => "verify.embedded_key_refused",
             FindingDetail::EmbeddedKeyMismatch { .. } => "verify.embedded_key_mismatch",
             FindingDetail::EmbeddedKeyProofCorrect { .. } => "verify.embedded_key_proof_correct",

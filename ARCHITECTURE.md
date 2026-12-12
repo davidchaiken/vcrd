@@ -58,8 +58,8 @@ ones it does not. `vcrd-core` depends on:
 | EdDSA | `ed25519-dalek`, `curve25519-dalek` | Ed25519 verification, and whether a signature's R has small order (§8) |
 | ECDSA | `p256`, `p384`, `p521`, on `ecdsa` 0.17 and `elliptic-curve` 0.14 | ES256, ES384 and ES512, and P-256, P-384 and P-521 keys from a JWK or a `did:key` |
 | RSA | `rsa` | RS256, RS384 and RS512 (RSASSA-PKCS1-v1_5) and PS256, PS384 and PS512 (RSASSA-PSS), and RSA keys from a JWK |
-| MAC | `hmac` | HS256 |
-| Digest | `sha2` | SHA-256, SHA-384 and SHA-512 for every algorithm above |
+| MAC | `hmac` | HS256, HS384 and HS512 |
+| Digest | `sha2` | SHA-256, SHA-384 and SHA-512 for every algorithm above, and each hash's block size, to which HMAC pads a key (RFC 2104 §2) |
 | JWS encoding | `base64` | base64url segments of the compact serialization |
 | `did:key` | `bs58`, `unsigned-varint` | base58btc, the multibase encoding `did:key` identifiers use (prefix `z`), and the multicodec key-type prefix |
 | JSON | `serde_json` | parsing untrusted input |
@@ -95,7 +95,8 @@ Milestone 2 added `p256`, `p384` and `p521` 0.14 (DEVELOPMENT-PLAN.md, milestone
 versions. They are built without default features, with `ecdsa` alone: no `std`, which
 brings `getrandom`, no `pem` and no `precomputed-tables`. `ecdsa` 0.17 gives a verifying
 key only with its `algorithm` feature, which brings signing too, so `rfc6979`, and with it
-`hmac` 0.13, are linked though vcrd never calls them. They added 19 crates to the
+`hmac` 0.13, are linked: vcrd never calls `rfc6979`, and calls `hmac` itself since slice 8
+(below). They added 19 crates to the
 lockfile, the three included, under MIT or Apache-2.0; `fiat-crypto`, which `p384` uses,
 was already there.
 `ctutils` and `cmov` come through `crypto-bigint`, `sec1`, and `digest`'s `mac` feature,
@@ -116,42 +117,65 @@ generation uses, and `serdect`, which no build uses (`cargo tree --workspace --t
 vcrd-core's tests take `rand_core`, already in the lockfile, for a fixed salt source that
 signs the PSS fixtures, and vcrd-cli's tests take `rsa`, for `fixtures/alg-rs256.jwt`.
 
+Milestone 2's slice 8 made `hmac` 0.13.0 a dependency of vcrd-core's own (DEVELOPMENT-PLAN.md,
+milestone 2, decided 2026-12-04): a stable release of 2026-03-29, under MIT or Apache-2.0,
+whose one dependency is `digest` 0.11. `ecdsa` had already brought it, so the lockfile
+gained no package, only `hmac` in vcrd-core's and vcrd-cli's lists of dependencies. vcrd
+uses its `Hmac` type, for hashes with a block-level interface, as `sha2`'s are, and not
+`SimpleHmac`, for any hash. Its one feature, `zeroize`, stays off: it only turns on
+`digest`'s, which `rsa` has already turned on. vcrd-cli's tests take `hmac` too, for the
+HMAC key set examples (`fixtures/alg-hs256.jwks.json` and the others).
+
 **No JOSE library.** REQUIREMENTS §10 has vcrd implement the JWS layer itself, so the
 graph contains no JOSE crate: vcrd's own code does algorithm policy, by-name rejection, and
 the binding of each algorithm to a key type, then calls the primitives directly
 (finding 5).
 
 **Constant-time handling**, which REQUIREMENTS §12 asks to be recorded when a crate is
-selected. Verification operates on public data — the message, the signature, and the
-public key — so variable-time arithmetic leaks nothing. The one secret is an HS256 key, and
-the MAC comparison there is constant-time: `digest`'s `Mac::verify_slice` compares tags
-with `subtle`'s `ct_eq` (`digest-0.10.7/src/mac.rs:173`, the version in the prototype's
-lockfile). `rsa` 0.10.0 also compares in constant time: an RSASSA-PKCS1-v1_5 encoded
-message with `ct_eq` (`pkcs1v15_sign_unpad`, in `src/algorithms/pkcs1v15.rs`), and a PSS
-signature's salt and hash likewise (`src/algorithms/pss.rs`), though what verification
-compares is public.
+selected. Signature verification operates on public data — the message, the signature,
+and the public key — so variable-time arithmetic there leaks nothing. HMAC is the
+exception: its key is a secret, and so is the MAC it computes for a message, which, learned
+octet by octet through a comparison's timing, would let anyone pass that message off as
+genuine. RFC 7518 §3.2 requires that comparison to be constant-time. vcrd neither
+implements nor audits constant-time code; it uses its crates as their documentation says
+to (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04). It verifies with
+`Mac::verify_slice`, as `hmac` 0.13.0's README shows, and never handles the computed MAC
+itself, whose use, that README warns, "may permit timing attacks". In `digest` 0.11.3,
+`verify_slice` (`src/mac.rs`) refuses a MAC of the wrong length, then compares with
+`ctutils`'s `CtEq::ct_eq`. vcrd's own code compares symmetric keys with each other alone,
+in variable time, when it reads a key set and lists its members (`KeySet::hmac_keys_repeated`
+in `vcrd-core/src/key_set.rs`, and `SymmetricKey::one_key` and `SymmetricKey::precedes` in
+`vcrd-core/src/keys.rs`): the keys are all the caller's, and nothing from the credential
+reaches those comparisons but the declared algorithm. `rsa` 0.10.0 also compares in
+constant time: an RSASSA-PKCS1-v1_5 encoded message with `ct_eq` (`pkcs1v15_sign_unpad`,
+in `src/algorithms/pkcs1v15.rs`), and a PSS signature's salt and hash likewise
+(`src/algorithms/pss.rs`), though what verification compares is public.
 
 **Audit status** (§10 [C1]), as each crate's README states it at the version in the
-lockfile, read on docs.rs on 2026-11-29, 2026-11-30 and 2026-12-03. None of these crates'
-timing can leak a secret in vcrd, which only verifies; their audit status bears on
-correctness. `rfc6979` and `hmac` are linked and unused until HS256, and `hmac` joins the
-table in milestone 2's slice 8.
+lockfile, read on docs.rs on 2026-11-29, 2026-11-30, 2026-12-03 and 2026-12-11. The
+signature crates' timing can leak no secret in vcrd, which only verifies, so their audit
+status bears on correctness. An HMAC key is a secret, so for `hmac`, `digest`, and
+`ctutils`, whose `ct_eq` `Mac::verify_slice` calls, it bears on timing too. `rfc6979` is
+linked and unused.
 
 | Crate | Version | Audit | Constant time |
 |---|---|---|---|
 | `ed25519-dalek` | 3.0.0 | none stated | stated for signing, which vcrd does not do |
 | `curve25519-dalek` | 5.1.0 | none stated; part of 4.1.3 formally verified, with Verus | constant-time unless marked variable-time, believed to hold in the compiled code on x86_64 |
-| `p256`, `p384`, `p521` | 0.14.0 | "never been independently audited" | designed for it, with `subtle` and constant-time formulas; the generated assembly not assessed |
-| `ecdsa` | 0.17.0 | "never been independently audited" | left to the curve crates |
+| `p256`, `p384` | 0.14.0 | "never been independently audited" | designed for it, with `subtle` and constant-time formulas; the generated assembly not assessed |
+| `p521` | 0.14.1 | "never been independently audited" | as `p256`. 0.14.0, yanked, is affected by RUSTSEC-2026-0662 (2026-12-09) through `ecdsa` 0.17.0: deterministic signing of a prehash of 66 octets or more can reuse a nonce and reveal the private key. vcrd only verifies, which the advisory leaves unaffected |
+| `ecdsa` | 0.17.1 | "never been independently audited" | left to the curve crates; 0.17.0, yanked, is the cause of RUSTSEC-2026-0662 (the `p521` row) |
 | `elliptic-curve` | 0.14.3 | none stated | none stated |
 | `primeorder` | 0.14.0 | "never been independently audited" | as `p256` |
 | `primefield` | 0.14.0 | none stated | none stated |
 | `crypto-bigint` | 0.7.11 | by NCC Group, with no significant findings; the version not named, and the code "has diverged significantly" since | constant-time by default, checked in CI on x86_64 and aarch64 among others |
 | `fiat-crypto` | 0.3.0 | none stated; code extracted from the Coq fiat-crypto libraries | none stated |
-| `sha2` | 0.11.1 | none stated | none stated |
+| `sha2` | 0.11.3 | none stated | none stated |
 | `ctutils`, `cmov` | 0.4.8, 0.5.4 | "never been independently audited"; each lists past advisories, and `cargo audit` reports none against these versions | guaranteed on x86_64 and aarch64, best effort elsewhere |
 | `rsa` | 0.10.0 | audited before, but the implementation "has diverged significantly since then"; the issues found since are resolved in 0.10, and RustSec lists RUSTSEC-2023-0071, the Marvin attack, as patched in it, though its `pkcs1v15` module still calls the crate vulnerable to that attack (RustCrypto/RSA issue #626) | hardening in progress (RustCrypto/RSA issue #711); the attacks it names recover a private key, which vcrd never uses |
 | `crypto-primes` | 0.7.2 | none stated | none stated; it generates primes, for key generation alone |
+| `hmac` | 0.13.0 | none stated | its README's example verifies with `verify_slice`, and warns that using the computed MAC itself "may permit timing attacks" |
+| `digest` | 0.11.3 | none stated | `CtOutput`, the computed MAC, compares in constant time, its documentation says; `verify_slice` compares with `ctutils`'s `ct_eq` (`src/mac.rs`) |
 
 ### Feature gates
 
@@ -744,8 +768,10 @@ pub struct ClaimValue(/* one scalar leaf */);   // no Serialize; Debug prints on
   claim, masked by default; or a cryptographic secret, masked unless the caller asks for
   secrets as well as claims. Every value in the output carries its visibility:
   `non_sensitive` for metadata, and `masked` or `revealed` for a claim or a secret. The secrets vcrd recognizes are the private-key members of a
-  `jwk` in a JOSE header; a secret among the claims is indistinguishable from any other
-  claim, and is masked as one. The header is rendered whole, each scalar classed, rather
+  `jwk` in a JOSE header, and a key set member's symmetric key, its `k`, which a key's
+  `masked` lists when it is left out (`docs/output.md`); a secret among the claims is
+  indistinguishable from any other claim, and is masked as one. `SymmetricKey`'s `Debug`,
+  written by hand, shows the key's length alone. The header is rendered whole, each scalar classed, rather
   than flattened to leaves.
 - This tightens the prototype, where a frontend obtained plaintext by constructing a
   public capability token and set the reveal marker separately, in a different function,
@@ -773,8 +799,8 @@ prototype's only such test covered JSON alone and checked two literal values (fi
 
 **What the mechanism cannot cover.** Its guarantee is about output channels — `Display`,
 `Debug`, and serialization. A debugger reads memory directly: in the prototype, the
-subject identifier appeared in cleartext in a CodeLLDB frame view. Core dumps are
-likewise outside it.
+subject identifier appeared in cleartext in a CodeLLDB frame view, and a symmetric key's
+octets appear in one today (`docs/debugging.md`). Core dumps are likewise outside it.
 
 ## 8. Key resolution, provenance, and algorithms
 
@@ -782,9 +808,10 @@ likewise outside it.
 
 The rules are REQUIREMENTS §10's, stated in full under "Keys and proofs" below.
 Resolution runs in the phase runner (§4) and records every source it consults, so that a
-"no key material" finding can say where it looked. Two keys are the same key when their
-RFC 7638 JWK thumbprints are equal. The embedded key is parsed into a typed JWK at the
-parse boundary (§3).
+"no key material" finding can say where it looked. Two public keys are the same key when
+their RFC 7638 JWK thumbprints are equal, and two symmetric keys when HMAC under the
+declared algorithm makes them one key ("A JWK's key", below). The embedded key is parsed
+into a typed JWK at the parse boundary (§3).
 
 ### Keys and proofs
 
@@ -963,7 +990,8 @@ version and its syntax does not have, is reported as `version_present`.
 
 A header's `jwk` and a key set member are read as RFC 7517 and RFC 7518 §6 define them,
 each in one encoding only, so that one key has one thumbprint (RFC 7638), by which vcrd
-compares keys (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29 and 2026-12-01):
+compares public keys (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29, 2026-12-01
+and 2026-12-04):
 
 - An Ed25519 key's `x` is 32 octets of strict base64url, the canonical encoding of its
   point (RFC 8037 §2), as in a `did:key`.
@@ -983,6 +1011,16 @@ compares keys (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29 and 2026-12-
   passes its own range to `PublicKey::new_with_size_limits` (`src/public_key.rs` in
   `rsa` 0.10.0), so that a shorter modulus is read and reported weak ("Weak keys",
   below), and the limit is the caller's.
+- A symmetric key's `k`, in a key set member only, is strict base64url (RFC 7518
+  §6.4.1), with no padding and no stray trailing bits, so that one key has one spelling;
+  an empty `k` is a key of 0 bits. It has no thumbprint, which would be an unsalted hash
+  of the secret. HMAC pads a key shorter than its hash's block with zero octets and hashes
+  a longer one (RFC 2104 §2), so two different `k` can be one HMAC key, such as a key and
+  that key with a zero octet appended. Members whose keys HMAC makes one under the
+  declared algorithm are one key, listed with the shortest `k`, ties broken by the least,
+  so that the members' order does not show; `verify.key_set_key_repeated` names them when
+  the set is read, with the algorithms under which they are one key. A header's `jwk`
+  with `kty` `oct` is `inspect.jwk_invalid`: RFC 7515 §4.1.3 makes `jwk` a public key.
 
 ### The provenance record
 
@@ -1015,8 +1053,8 @@ vcrd verify fixtures/embedded-jwk.jwt --now 2026-10-01T00:00:00Z --format json |
 }
 ```
 
-`keys` lists each distinct key once, compared by thumbprint, with every kind of key it
-is: a credential whose embedded key is its issuer key has one entry, of both kinds, with
+`keys` lists each distinct key once, compared by thumbprint, or a symmetric key as "A
+JWK's key" says, with every kind of key it is: a credential whose embedded key is its issuer key has one entry, of both kinds, with
 the issuer key's `method` and the embedded key's `location`. `deciding` is the index of
 the deciding proof key, absent when no key decides; the proof's `outcome`, beside
 `key_provenance`, is its proof's result, here `incorrect`. A refused issuer key still
@@ -1065,7 +1103,11 @@ key substitution, a second warning, `verify.embedded_key_proof_correct`: the dec
 proof's findings already fail verify, and this one says what the embedded key shows. Any
 other correct proof with a key that does not decide is
 `verify.non_deciding_key_proof_correct`, a warning attributed to the input, with the key
-and why its proof does not count: its refusal, or `another_key_decides`. When there is no
+and why its proof does not count: its refusal, or `another_key_decides`. A correct
+deciding proof whose key is symmetric is `verify.symmetric_proof`, a warning attributed to
+the input, which chose a MAC: any holder of the key could have made the MAC, the caller
+included (RFC 7515 §10.5), and who holds it is what a trust layer would need to know, which
+vcrd cannot (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-06). When there is no
 issuer key, the embedded key is refused without the caller's opt-in,
 `--allow-embedded-key`: `verify.embedded_key_refused`, attributed to the caller's policy
 (exit 5), since the opt-in that would allow it is the caller's. Findings
@@ -1074,14 +1116,16 @@ name each key as `keys` does, by its `kinds`, `method` or `location`, and `thumb
 Inspect reports a `jwk` that is not a public key vcrd can read (`inspect.jwk_invalid`), one
 whose key type it does not know (`inspect.jwk_kty_unsupported`, a warning attributed to
 vcrd, since a later standard may define the type), and one carrying private-key members
-(`inspect.jwk_private_key`). None of these blocks verify. A symmetric key (`kty: oct`) is
-secret, so it is reported and is not listed in `keys`: its thumbprint would be an unsalted
-hash of the secret, and the output is often shared more widely than the input.
+(`inspect.jwk_private_key`). None of these blocks verify. A symmetric key (`kty: oct`) in a
+header is reported and is not listed in `keys`: it is secret, and the output is often
+shared more widely than the input. One from the caller's key set is listed, with no
+thumbprint: its `jwk` holds its `kty` alone, and its `k` only at `--unsafe=2` (§7).
 
 | Situation | `keys` | `deciding` |
 |---|---|---|
 | `did:key` issuer only | `issuer_identifier` | the issuer key |
 | caller-supplied key set | `caller_supplied` | the caller-supplied key |
+| caller-supplied `oct` key, MAC correct | `caller_supplied`, no thumbprint, `jwk` its `kty`, `masked: ["k"]`; `verify.symmetric_proof` | the caller-supplied key |
 | embedded key equals the `did:key` | one key, `issuer_identifier` and `credential_embedded` | that key |
 | embedded key differs, and signed | `issuer_identifier`, `proof: incorrect`; `credential_embedded`, `proof: correct`; the mismatch and key-substitution warnings | the issuer key |
 | `did:key` of a type vcrd cannot use, beside an embedded key that signed | `issuer_identifier`, `refused: type_unsupported`, no thumbprint; `credential_embedded`, `proof: correct`; `verify.non_deciding_key_proof_correct`, `another_key_decides` | the issuer key |
@@ -1100,7 +1144,7 @@ hash of the secret, and the output is often shared more widely than the input.
 | ES512 | EC, P-521 | `p521`, with SHA-512 |
 | RS256, RS384, RS512 (RFC 7518 §3.3) | RSA | `rsa`, RSASSA-PKCS1-v1_5 with SHA-256, SHA-384 or SHA-512 |
 | PS256, PS384, PS512 (RFC 7518 §3.5) | RSA | `rsa`, RSASSA-PSS with SHA-256, SHA-384 or SHA-512, MGF1 on the same hash, and a salt as long as the hash's output |
-| HS256 | oct | `hmac`, `sha2` |
+| HS256, HS384, HS512 (RFC 7518 §3.2) | oct | `hmac`'s `Hmac` with SHA-256, SHA-384 or SHA-512, compared by `Mac::verify_slice` |
 
 - **The algorithm is checked, never obeyed.** The header's `alg` resolves only to an
   algorithm the caller's policy permits and the resolved key supports.
@@ -1127,8 +1171,9 @@ hash of the secret, and the output is often shared more widely than the input.
 - **The resolved key's type must match the algorithm's**, its `kty` and its curve.
   Otherwise the result is `verify.key_type_mismatch`, attributed to the input, and no
   proof is made with that key. This is the defense against algorithm confusion: a token
-  HMAC-signed with the issuer's public key is rejected here, not as an unsupported
-  algorithm, because HS256 *is* supported (finding 5); an ES384 token whose key is on
+  HMAC-signed with the issuer's public key is rejected here
+  (`fixtures/algorithm-confusion.jwt`), not as an unsupported algorithm, because HS256
+  *is* supported (finding 5); an ES384 token whose key is on
   P-256 is rejected here too (`fixtures/key-curve-mismatch.jwt`). The suite verifies
   each pair of algorithm and key type it implements in an arm of its own, and any other
   key is one the algorithm does not take; the key types each algorithm's definition names
@@ -1149,10 +1194,17 @@ hash of the secret, and the output is often shared more widely than the input.
   (RFC 7518 §3.5), and one with another salt length is `verify.signature_invalid`; a
   finding of its own is a potential future feature (DEVELOPMENT-PLAN.md, "Deferred past
   the first release").
-- **One RSA key serves every RS and PS algorithm.** RFC 8725 §3.1 has each key used with
-  exactly one algorithm, but an RSA key does not say which, and only a key set member's
-  own `alg` binds it to one (an eligible member's, above). An embedded key's `alg` binds
-  nothing: the credential asserts it.
+- **An HMAC key is at least as long as its hash's output, and a MAC exactly as long**:
+  256, 384 or 512 bits for HS256, HS384 and HS512 (RFC 7518 §3.2). The suite checks the
+  key's length after its type and before the MAC's: a shorter key is
+  `verify.key_too_short`, attributed to the input, and no proof is made with it; a MAC of
+  another length is `verify.signature_length`. RFC 7518 §3.2 measures size, so a short
+  key with zero octets appended meets the minimum. `hmac` compares the MAC (§2,
+  "Constant-time handling"), and one that does not match is `verify.signature_invalid`.
+- **One RSA key serves every RS and PS algorithm, and one symmetric key every HS
+  algorithm.** RFC 8725 §3.1 has each key used with exactly one algorithm, but neither key
+  says which, and only a key set member's own `alg` binds it to one (an eligible
+  member's, above). An embedded key's `alg` binds nothing: the credential asserts it.
 
 ### Weak keys
 
@@ -1161,14 +1213,15 @@ its own finding. The criteria are checked at resolution, by one check,
 `PublicKey::weakness`, wherever a key comes from: an issuer `did:key`, a `did:key` `kid`
 and a header `jwk` give the key refused (`weak_key`), with no proof and `verify.weak_key`;
 a key set member's is checked when the set is read, and is `verify.key_set_weak_key` or
-rejects the set (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29). The criteria:
+rejects the set (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-29). HMAC's minimum is
+the exception, checked by the suite (decided 2026-12-04; the HMAC row). The criteria:
 
 | Algorithm | Criterion | Enforced by the crate? |
 |---|---|---|
 | EdDSA | a small-order public key is weak (`VerifyingKey::is_weak`); `verify_strict` also rejects a small-order signature point R, which vcrd checks first so that the finding names it (`verify.signature_small_order`). An S not less than the group order is invalid (RFC 8032 §5.1.7), and vcrd checks that too (`verify.signature_scalar_out_of_range`): `ed25519-dalek` accepts such an S when its `legacy_compatibility` feature is on, which Cargo turns on for the whole build if any crate in it asks | no — vcrd must check |
 | ES256, ES384, ES512 | the identity point; P-256, P-384 and P-521 have cofactor 1, so no other point has small order | yes, and no encoding vcrd decodes can hold it: a `did:key`'s SEC1 encoding of it, `0x00`, has the wrong length, a JWK has no coordinates for it, and (0, 0) is not on these curves. `elliptic-curve` 0.14.3 also refuses it, in `PublicKey::from_sec1_point` |
 | RS256 to RS512, PS256 to PS512 | modulus of at least 2048 bits (RFC 7518 §3.3 and §3.5, MUSTs); an odd exponent of at least 3, less than the modulus (RFC 8017 §3.1) | the exponent, yes: `rsa` 0.10.0's `PublicKey::new_with_size_limits` (`src/public_key.rs`) refuses an even, too small or too large one, and an even modulus, and vcrd reports the key invalid; the minimum modulus, no — vcrd passes its own range, and `PublicKey::weakness` checks it, with the criterion `modulus_too_short` (§10 [S1]) |
-| HS256 | key of at least 256 bits (RFC 7518 §3.2, a MUST) | no |
+| HS256, HS384, HS512 | a key shorter than the hash's output, 256, 384 or 512 bits (RFC 7518 §3.2, a MUST) | no — and the suite checks it, not resolution: the minimum depends on the declared algorithm, which a key set does not know when it is read, and a 128-bit `oct` key may serve another algorithm, such as A128KW. A shorter key is `verify.key_too_short`, with no proof made with it, and is not refused (§10 [S2]) |
 
 The prototype enforced none of the rows that need vcrd's own check (§10 [S1], [S2]).
 
@@ -1179,9 +1232,9 @@ mechanism and its status:
 
 | Threat | Mechanism | Section | Status |
 |---|---|---|---|
-| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; RSA keys since milestone 2's slice 7, which only the RS and PS algorithms take; HMAC keys in slice 8 |
+| false success through algorithm confusion | caller allowlist; `none` always rejected; algorithm bound to key type | §8 | allowlist and `none` implemented; tested by `vcrd-cli/tests/algorithms.rs` and the key and proof table with `--algorithms`. The binding to key type and curve implemented, and tested for every algorithm the suite names against every key type vcrd decodes (`vcrd-core/src/suites/jws.rs`) and by `fixtures/key-curve-mismatch.jwt`; RSA keys since milestone 2's slice 7, which only the RS and PS algorithms take, and `oct` keys since slice 8, which only the HS algorithms take, with HS256 keyed with an issuer's public key by `fixtures/algorithm-confusion.jwt` |
 | false success through key substitution | the rules of §8's key and proof table; provenance, including the proof with the embedded key and `verify.embedded_key_proof_correct` | §8 | implemented for `did:key`, an embedded JWK and a caller's key set; tested by `vcrd-cli/tests/key_and_proof_table.rs` on inputs for every row of the table, built at run time, and two different keys with correct proofs by `fixtures/different-keys-correct.jwt` |
-| false success through a weak key | per-algorithm criteria at resolution; strict verification | §8 | implemented for EdDSA, ECDSA and RSA, for every key source; tested by `fixtures/weak-key.jwt`, `small-order-r.jwt` and `weak-key-rsa.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source; HMAC in milestone 2's slice 8 |
+| false success through a weak key | per-algorithm criteria at resolution, HMAC's minimum in the suite; strict verification | §8 | implemented for EdDSA, ECDSA and RSA, for every key source; tested by `fixtures/weak-key.jwt`, `small-order-r.jwt` and `weak-key-rsa.jwt`, and in `vcrd-core/src/keys.rs` and `key_set.rs` for each source. HMAC's minimum since milestone 2's slice 8, for the key set, the one source of symmetric keys; tested by `fixtures/weak-key-hs256.jwt` and in `vcrd-core/src/suites/jws.rs` for each HS algorithm |
 | false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | designed; in the prototype |
 | verification steered to fetch key material from an attacker-chosen location | the blocking rule stops verify on a dangerous inspect failure | §4 | designed; no case implemented |
 | crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | designed; the prototype's limits were misordered |
@@ -1227,7 +1280,10 @@ Each becomes a test observed to fail and then to pass (REQUIREMENTS §11):
   Resolved in milestone 2, slice 7: `verify.weak_key`, with the criterion
   `modulus_too_short`, for every key source, on `fixtures/weak-key-rsa.jwt`, and
   `verify.key_set_weak_key` for a key set member.
-- **[S2]** HS256 keys shorter than 256 bits are accepted (RFC 7518 §3.2; §8).
+- ~~**[S2]** HS256 keys shorter than 256 bits are accepted (RFC 7518 §3.2; §8).~~
+  Resolved in milestone 2, slice 8: `verify.key_too_short`, an error attributed to the
+  input, for an HS256, HS384 or HS512 key shorter than its hash's output, checked by the
+  suite, on `fixtures/weak-key-hs256.jwt` and its key set.
 - ~~**[S3]** `validUntil` earlier than `validFrom` is not rejected (VCDM 2.0 §4.9).~~
   Resolved in milestone 1, slice 3: `inspect.valid_until_before_valid_from`, on
   `fixtures/validity-reversed.jwt`.
@@ -1271,7 +1327,9 @@ change.
   measuring tool exists in the prototype (`vcrd measure`); what is missing is a corpus of
   credentials nobody on this project wrote. Hand-authored fixtures understate realistic
   sizes, and SD-JWT disclosure arrays and JSON-LD contexts will change both size and
-  depth (formerly REQUIREMENTS §16 item 19).
+  depth (formerly REQUIREMENTS §16 item 19). Until then, `Limits::max_rsa_modulus_bits`
+  stays at 4096 bits (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-03); 8192, `rsa`
+  0.10's own maximum, was considered and not taken.
 - **[T7] Decide the differential-testing harness mechanics** — a dedicated workspace
   crate, ad hoc scripts, or a separate CI job (REQUIREMENTS §11, which referred to this as
   an open item without a §16 entry).
@@ -1353,7 +1411,7 @@ change.
   `ecdsa`'s generic types, which have `Debug`, and no accessor is gated; its signing gives
   RFC 6979 A.2.7's answers, though a note in its own test says otherwise
   (`rfc6979_known_answers` in `vcrd-core/src/suites/jws.rs`). `rsa` and `crypto-primes`
-  joined the table in slice 7, and `hmac` joins it in slice 8.
+  joined the table in slice 7, and `hmac` and `digest` in slice 8.
 - ~~**[C2] Choose the elliptic-curve crate generation.** The prototype used the 0.13 line so
   that `p256` and `p521` share one generation of their common traits; a 0.14 line exists
   and may fix the `p521` issues in [C1]. Milestone 1 took `ed25519-dalek` 3 with `sha2`
@@ -1368,8 +1426,8 @@ change.
   §3.1 but `none`; ES256K a named follow-on, [C4]; Ed448 not planned, chosen as a
   convenient example of an unsupported algorithm because it is rarely used, and to be
   supported if it becomes widely adopted or a user asks for it. ES256, ES384 and
-  ES512 are verified since milestone 2's slice 6, and the RS and PS families since slice
-  7; the HS family comes in slice 8. The fixture for an unsupported algorithm,
+  ES512 are verified since milestone 2's slice 6, the RS and PS families since slice 7,
+  and the HS family since slice 8. The fixture for an unsupported algorithm,
   `fixtures/alg-ed448.jwt`, needs one that stays unsupported: when Ed448 is supported,
   the fixture moves to another algorithm.
 - **[C4] ES256K** (RFC 8812), left out of milestone 2's coverage (DEVELOPMENT-PLAN.md,

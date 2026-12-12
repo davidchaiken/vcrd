@@ -1077,6 +1077,131 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   `--allow-embedded-key` and exit 6 without it, and `weak-key-rsa.jwt` exits 6 either
   way, with `verify.weak_key` a warning, as corrected in round (a).
 
+**Decided 2026-12-04**, before slice 8 (HMAC, with [S2]):
+
+- *The RSA modulus limit (decided 2026-12-03).* `Limits::max_rsa_modulus_bits` stays at
+  4096 bits until the review of limits that ARCHITECTURE §10 [T6] asks for; 8192, `rsa`
+  0.10's own maximum, was considered and not taken.
+- *The crate.* `hmac` 0.13.0, read on crates.io, RustSec and OSV on 2026-12-04: a stable
+  release of 2026-03-29, after 0.13.0-rc.6, with `rust-version` 1.85, under MIT or
+  Apache-2.0, whose one dependency is `digest` 0.11 with its `mac` feature. It is already
+  in the lockfile, through `ecdsa`'s `rfc6979` (decided 2026-11-29), so the lockfile does
+  not change. RustSec has no page for `hmac` or `digest`, and OSV lists no advisory
+  against either. Its one feature, `zeroize`, only turns on `digest`'s, which `sha2`'s
+  already turns on, and `hmac` has no code under it, so it stays off. A vcrd-core
+  dependency, not optional, as `p256` and `rsa` are: it is in every build already, and
+  vcrd-core's generator, compiled in every feature combination, computes MACs with it.
+  vcrd-cli's tests take it too, for the key set pairs, as they took `rsa` for
+  `alg-rs256.jwt`.
+- *Constant time.* RFC 7518 §3.2: "The comparison of the computed HMAC value to the JWS
+  Signature value MUST be done in a constant-time manner to thwart timing attacks." vcrd
+  neither implements nor audits constant-time code: it uses well-engineered crates as
+  their documentation says to. It verifies with `Mac::verify_slice`, as `hmac`'s
+  documentation shows, and never handles the computed MAC itself, whose use, that
+  documentation warns, "may permit timing attacks". ARCHITECTURE §2 says that
+  verification handles only public data, and that none of its crates' timing can leak a
+  secret; round (c) corrects both, since an HMAC key is a secret.
+- *Keys.* `Key`, either `Public(PublicKey)` or `Symmetric(SymmetricKey)`, takes
+  `PublicKey`'s place in `ProofInput::Jws` and `ProofKey`, so that `PublicKey` keeps its
+  thumbprint and the type rules out one for a symmetric key (decided 2026-11-13).
+  `SymmetricKey`'s `Debug` shows its length alone. A member's `k` (RFC 7518 §6.4.1: "the
+  base64url encoding of the octet sequence containing the key value") is strict
+  base64url, with no padding and no stray trailing bits, so that one key has one
+  spelling; any other is `key_invalid`, a member RFC 7517 §5 says to ignore. It is decoded
+  when the set is read; an empty `k` is a key of 0 bits. An `oct` member's key is listed
+  and proved as any other's, and `verify.caller_key_type_unsupported` no longer applies to
+  it. A header `jwk` with `kty` `oct` stays `inspect.jwk_invalid` (`symmetric`; RFC 7515
+  §4.1.3), and `did:key` has no symmetric codec, so HMAC keys come from the caller's key
+  set alone.
+- *HMAC-equivalent keys.* RFC 2104 §2 pads a key shorter than the hash's block (64 octets
+  for SHA-256, 128 for SHA-384 and SHA-512) with zero octets, and hashes a longer one, so
+  two different `k` can be one HMAC key: `k`, and `k` with a zero octet appended. Two
+  `oct` keys are one key for a proof when their padded keys under the declared
+  algorithm's hash are equal. `join` merges them, and the key lists every member holding
+  it; its length, for the minimum, and its `k`, at `--unsafe=2`, are its shortest
+  spelling's, ties broken by the least `k`, so that member order does not show.
+  `verify.key_set_key_repeated` names such members when the set is read, with the
+  algorithms under which they are one key. Left to `verify.different_keys_correct`, they
+  would fail a sound credential, blaming the input for the caller's two spellings of one
+  key.
+- *The minimum ([S2]), revising 2026-11-29.* RFC 7518 §3.2: "A key of the same size as the
+  hash output (for instance, 256 bits for "HS256") or larger MUST be used with this
+  algorithm", and 384 and 512 bits for HS384 and HS512. The minimum depends on the
+  declared algorithm, which a key set does not know when it is read, and a 128-bit `oct`
+  key serves A128KW or A128GCM, which 2026-11-24 keeps from being a problem in either
+  mode. So no `oct` key is checked when the set is read: the suite checks the minimum
+  where it binds the algorithm to the key, after the key type and before the signature's
+  length. A shorter key is `verify.key_too_short {algorithm, bits, minimum}`, attributed
+  to the input, an error, with no proof attempted, as `verify.key_type_mismatch` is. The
+  key is not refused; its proof is `not_attempted`, and a member holding it is as one
+  whose key did not sign, so the order and monotonicity properties hold. The exit
+  criteria's 128-bit key gives this finding. RFC 7518 §3.2 measures size: a short key
+  with zero octets appended meets the minimum, and vcrd cannot tell it from a random key
+  that ends in zero octets.
+- *Algorithms.* HS256, HS384 and HS512, after PS512 in `Jws::algorithms()`, each in an arm
+  of its own with `hmac`'s `Hmac` over `sha2`. After the key's length, a MAC that is not
+  the hash's length, 32, 48 or 64 octets (RFC 7518 §3.2's "result values", the full
+  output), is `verify.signature_length`; one that does not match is
+  `verify.signature_invalid`. No message naming algorithms changes: the `--algorithms`
+  caller error lists IANA's registry, which already holds the HS names, and
+  `verify.algorithm_unsupported` reads `supported` from the suite.
+- *What a correct MAC establishes (decided 2026-12-06).* RFC 7515 §10.5: "Validation of a
+  MAC only provides corroboration that the message was generated by one of the parties
+  that knows the symmetric MAC key", and "MAC validation cannot be used to prove
+  origination to a third party." A trust layer can take the issuer as the originator only
+  if the key is known to the issuer and itself alone, which vcrd cannot know. So when the
+  deciding proof is correct and its key is symmetric, the suite adds
+  `verify.symmetric_proof {algorithm, key}`, attributed to the input, which chose a MAC,
+  a warning: any holder of the key could have made the MAC, the caller included, and no
+  one but a holder can check it. It never fails verify, and it is worded as what the proof
+  establishes, not as a defect: ISO/IEC 18013-5's committee draft of 2024-12-09 offers a
+  MAC for mdoc authentication for the holder's privacy, because of this very property
+  (the NOTE before §9.1.3.4). An incorrect proof, a key too short and a correct proof
+  that does not decide give no such finding. For a symmetric key,
+  `verify.non_deciding_key_proof_correct`'s "whoever signed holds that key's private key"
+  becomes "whoever made the MAC holds that key".
+- *Fixtures.* `algorithm-confusion.jwt`, from vcrd-core's generator, in
+  `fixtures/README.md` and the input picker: an Ed25519 `did:key` issuer, `alg` HS256, and
+  a MAC keyed with the key's 32 octets, giving `verify.key_type_mismatch` (exit 4); before
+  HS256 is supported, it exits 6 with `verify.algorithm_unsupported`. Four key set pairs
+  from vcrd-cli's generator, each an `https:` issuer and one `oct` member matched by
+  `kid`: `alg-hs256`, `alg-hs384` and `alg-hs512` (exit 0, with `verify.symmetric_proof`),
+  and `weak-key-hs256`, a 128-bit key (`verify.key_too_short`, exit 4, with either
+  `--key-set-checks`). Revising 2026-11-25's configuration of its own for each pair, one
+  launch configuration, **vcrd: hmac**, picks the pair and names both its files, with one
+  table in `docs/debugging.md`.
+- *Tests,* with expectations from rules: RFC 7515 A.1, RFC 7520 §4.4 and RFC 4231
+  §4.7–4.8 as known answers; each algorithm through the generator; any one octet of the
+  signing input or the MAC changed; MACs one octet short and one octet long; each
+  algorithm's minimum, a key 8 bits short refused and one of the minimum accepted, red
+  first; the encodings of `k` refused; the binding, with an `oct` key among every key
+  type; one key in two members, and `k` with a zero octet appended, each listed once; no
+  `k` in any `Debug`; `oct` members in the property tests; `verify.symmetric_proof` on
+  each correct HMAC proof that decides, and on no other proof.
+- *Rounds:* (a) the `Key` type, `k`'s decoding, `oct` members' keys listed, HMAC-equivalent
+  keys and the binding; (b) the crate, the algorithms, the checks of the key and the MAC,
+  `verify.symmetric_proof`, the known answers, HMAC in both generators, the fixtures, the
+  configuration and its table; (c) the records, citing `hmac` 0.13.0 and `digest` 0.11.3
+  by file and function.
+- *Found in round (b).* The runner adds `verify.symmetric_proof`, in `key_reports`, not
+  the suite: a suite proves one key at a time and never learns which key decides. Making
+  `hmac` a dependency left the lockfile's packages as they were, but added `hmac` to
+  vcrd-core's and vcrd-cli's lists of dependencies in it. The HMAC key set pairs' `kid`s are
+  absolute URLs under the issuer, such as `https://issuer.example/keys/hs256`, since a URL
+  issuer's `kid` must be absolute (`inspect.kid_not_absolute` is an error); each still
+  gives `inspect.kid_without_thumbprint`, a warning, since VC-JOSE-COSE §4.2 recommends a
+  thumbprint and an `oct` key has none. The configurations' check in
+  `vcrd-cli/tests/debugging.rs` expands a configuration's own pickers, such as **vcrd:
+  hmac**'s, as well as the input picker. A test holds round (a)'s padded keys to `hmac`'s
+  own: each pair of keys that `SymmetricKey::one_key` takes for one key under an algorithm
+  gives the same MAC under it (`hmac_equivalent_keys_give_the_same_mac`). `fixtures/algorithm-confusion.jwt`'s MAC is checked to verify when the issuer's
+  public key is taken as the secret, since vcrd refuses the fixture on key type before it
+  computes any MAC, so its own test would pass with a wrong one.
+- *Found in round (c).* Round (a) made `oct` members the worst case for the loops over a
+  key set's members, which are quadratic: 460 ms, optimized, for a set of them at the
+  limit. `vcrd-core/tests/key_set_timing.rs`, run on demand by `make test-timing`, measures
+  it, and milestone 3's note on those loops records the numbers.
+
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
 results for every row of ARCHITECTURE §8's key and proof table.
@@ -1145,17 +1270,25 @@ VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names,
 source and license tracked. Property tests: base64url and JWS split/join round trips, and
 the depth prescan agreeing with `serde_json`'s rejection at 128. The performance tripwire
 and a `criterion` baseline (REQUIREMENTS §11).
-*Quadratic loops over a key set's members* (noted 2026-11-24): `KeySet::kids_repeated`
-and `KeySet::keys_repeated`, and `keys::add_members` and `keys::choose_caller_key`, each
-marked "Quadratic in the members" in its comment. `Limits::max_key_set_bytes` bounds them:
-measured on 2026-11-24 with a debug build, `vcrd verify` of the curated example with sets
-of `oct` members, each with its own `k` and `kid`, took 0.01 s for 400, 0.02 s for 800 and
-0.09 s for 1,600 (61,791 bytes, near the 64 KiB default); the sets were made with
-`jq -cn --argjson n 1600 '{keys: [range(0; $n) | {kty: "oct", k: "k\(.)", kid: "i\(.)"}]}'`.
-Left quadratic at least until this milestone (decided 2026-11-25), and perhaps past the
-first release: when the configuration file lets the limit be raised, decide whether to
-make them linear, with maps keyed by `kid` and key type, by key, and by member, or to cap
-the number of members; either way, give the performance tripwire a key set at the limit.
+*Quadratic loops over a key set's members* (noted 2026-11-24, measured again 2026-12-11):
+`KeySet::kids_repeated`, `KeySet::public_keys_repeated` and `KeySet::hmac_keys_repeated`
+(through `repeated_positions`), and `keys::add_members` (through `join` and
+`join_symmetric`) and `keys::choose_caller_key`, each marked "Quadratic in the …" in its
+comment. `Limits::max_key_set_bytes` bounds them. `vcrd-core/tests/key_set_timing.rs`,
+which `make test-timing` runs on demand, optimized, times verify, the set's reading
+included, with sets it makes at a quarter, a half and all of the limit, and holds the set
+at the limit to one second. On the maintainer's Mac on 2026-12-11, 680, 1,363 and 2,728
+`oct` members holding 16-bit keys, under an HS256 MAC, took 28, 113 and 460 ms, four times
+as long with each doubling; 204, 409 and 819 Ed25519 members, under an Ed25519 signature,
+took 10, 16 and 30 ms. `oct` members have been the worst case since milestone 2's slice 8,
+whose round (a) compares their keys under RFC 2104's padding; which loop takes the time is
+not measured. The first measurement, of 2026-11-24, with a debug build of `vcrd` and sets
+of `oct` members that vcrd then refused by type (0.09 s for 1,600), predates that. Left
+quadratic at least until this milestone (decided 2026-11-25), and perhaps past the first
+release: when the configuration file lets the limit be raised, decide whether to make them
+linear, with maps keyed by `kid` and key type, by key, and by member, or to cap the number
+of members; either way, give the performance tripwire a key set at the limit, as the
+timing test makes them.
 
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.

@@ -3,7 +3,7 @@
 use crate::context::Context;
 use crate::document::DeclaredAlgorithm;
 use crate::finding::Finding;
-use crate::keys::PublicKey;
+use crate::keys::Key;
 use crate::report::{InspectOutput, ParseOutput, PhaseOutcome, ProofOutcome};
 
 /// A format's stable identifier.
@@ -70,7 +70,7 @@ pub enum ProofInput<'a> {
         critical: &'a [String],
         /// `None` when resolution found no usable key; the suite still checks the
         /// algorithm, so that its findings are reported too.
-        key: Option<&'a PublicKey>,
+        key: Option<&'a Key>,
     },
 }
 

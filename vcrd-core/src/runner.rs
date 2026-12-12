@@ -10,8 +10,8 @@ use crate::finding::{
 };
 use crate::json::{self, Json};
 use crate::keys::{
-    self, CallerPart, Condition, Decision, KeyAndProof, KeyProvenance, KeyReport, KeySource,
-    ProofKey, PublicKey, Refusal, Resolution,
+    self, CallerPart, Condition, Decision, Key, KeyAndProof, KeyProvenance, KeyReport, KeySource,
+    ProofKey, Refusal, Resolution,
 };
 use crate::registry::{CredentialFormat, Detection, ProofInput, Registry};
 use crate::report::{
@@ -308,7 +308,8 @@ fn verify_proofs(
                 outcome
             }
         };
-        let (key_provenance, key_findings) = key_reports(resolution.keys, &decision, &outcome);
+        let (key_provenance, key_findings) =
+            key_reports(resolution.keys, &decision, &outcome, algorithm);
         findings.extend(key_findings);
         let validity = proof_validity(&descriptor.times, ctx, &mut findings);
         proofs.push(ProofResult {
@@ -478,11 +479,20 @@ fn keys_and_proofs(keys: &[ProofKey]) -> Vec<KeyAndProof> {
 /// key overrides is named by a warning of its own, with its proof's result, and so is a
 /// member's key that is not eligible. Any other correct proof that does not decide is a
 /// warning of its own, with the reason.
+///
+/// A correct deciding proof by a symmetric key, a MAC, establishes only that some holder
+/// of the key made it (RFC 7515 §10.5), which `verify.symmetric_proof` says, with the
+/// declared `algorithm` (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-06).
 fn key_reports(
     keys: Vec<ProofKey>,
     decision: &Decision,
     outcome: &ProofOutcome,
+    algorithm: Option<&str>,
 ) -> (KeyProvenance, Vec<Finding>) {
+    let symmetric = decision
+        .deciding
+        .and_then(|d| keys.get(d))
+        .is_some_and(|k| matches!(k.key, Some(Key::Symmetric(_))));
     // The issuer key, when a caller-supplied key from the key set decides in its place,
     // which only the caller's opt-in to the override allows (ARCHITECTURE §8, rule 1).
     let caller_decides = decision
@@ -572,6 +582,17 @@ fn key_reports(
             detail,
         ));
     }
+    if let Some(deciding) = deciding.filter(|d| symmetric && correct(&d.proof)) {
+        findings.push(Finding::new(
+            Phase::Verify,
+            Attribution::Input,
+            Severity::Warning,
+            FindingDetail::SymmetricProof {
+                algorithm: algorithm.unwrap_or_default().to_owned(),
+                key: deciding.reference(),
+            },
+        ));
+    }
     let provenance = KeyProvenance {
         deciding: decision.deciding,
         keys: reports,
@@ -579,7 +600,7 @@ fn key_reports(
     (provenance, findings)
 }
 
-fn proof_input<'a>(descriptor: &'a ProofDescriptor, key: Option<&'a PublicKey>) -> ProofInput<'a> {
+fn proof_input<'a>(descriptor: &'a ProofDescriptor, key: Option<&'a Key>) -> ProofInput<'a> {
     match &descriptor.material {
         ProofMaterial::Jws {
             signing_input,

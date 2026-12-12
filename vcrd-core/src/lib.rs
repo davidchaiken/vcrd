@@ -47,7 +47,8 @@ pub use finding::{
 pub use json::{DuplicateName, Json, Member, nesting_depth};
 pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, NotJwkSet};
 pub use keys::{
-    Jwk, KeyProvenance, KeyReport, KeySecret, KeySource, PublicJwk, PublicKey, Refusal,
+    Jwk, Key, KeyProvenance, KeyReport, KeySecret, KeySource, PublicJwk, PublicKey, Refusal,
+    SymmetricKey,
 };
 pub use redact::{
     ClaimValue, Designations, Rendered, RenderedJson, RenderedLeaf, Reveal, RevealLocation,

@@ -236,6 +236,101 @@ fn an_rsa_key_from_the_key_set_decides() {
     );
 }
 
+/// HS256, HS384 and HS512 (RFC 7518 §3.2), with the key in a key set: the member the
+/// header's `kid` names decides, its proof is correct, and `verify.symmetric_proof` says
+/// what a MAC establishes, a warning attributed to the input (DEVELOPMENT-PLAN.md,
+/// milestone 2, decided 2026-12-04 and 2026-12-06). The other warnings: the `kid` has no
+/// thumbprint, which an `oct` key cannot have, and the issuer key vcrd cannot obtain.
+#[test]
+fn an_hmac_key_from_the_key_set_decides() {
+    for (name, algorithm) in [
+        ("alg-hs256", "HS256"),
+        ("alg-hs384", "HS384"),
+        ("alg-hs512", "HS512"),
+    ] {
+        let out = verified(name, &[], 0);
+        let proof = &out["proofs"][0];
+        assert_eq!(proof["algorithm"], algorithm, "{out}");
+        assert_eq!(proof["outcome"], "correct", "{out}");
+        let provenance = &proof["key_provenance"];
+        assert_eq!(provenance["deciding"], 0, "{out}");
+        let key = &provenance["keys"][0];
+        assert_eq!(provenance["keys"], json!([key]), "one key: {out}");
+        assert_eq!(key["kinds"], json!(["caller_supplied"]), "{out}");
+        assert_eq!(key["jwk"], json!({"kty": "oct"}), "{out}");
+        assert_eq!(
+            key["members"],
+            json!([{"index": 0, "kid": header_kid(&out)}]),
+            "{out}"
+        );
+        assert!(codes(&out, "error").is_empty(), "{out}");
+        assert_eq!(
+            codes(&out, "warning"),
+            [
+                "inspect.kid_without_thumbprint",
+                "verify.issuer_key_not_obtained",
+                "verify.symmetric_proof"
+            ],
+            "{out}"
+        );
+        let symmetric = finding(&out, "verify.symmetric_proof");
+        assert_eq!(symmetric["attribution"], "input", "{out}");
+        assert_eq!(symmetric["detail"]["algorithm"], algorithm, "{out}");
+    }
+}
+
+/// [S2]: `weak-key-hs256`'s key is 128 bits, half what RFC 7518 §3.2 requires for HS256:
+/// `verify.key_too_short`, attributed to the input (exit 4), with no proof attempted,
+/// whatever `--key-set-checks` says, since no key is checked when the set is read
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04). Its MAC is correct, checked with
+/// `hmac` rather than vcrd, so that the test exercises vcrd's minimum, not a MAC that fails
+/// for some other reason.
+#[test]
+fn an_hmac_key_shorter_than_the_hash_is_refused() {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+
+    let name = "weak-key-hs256";
+    let credential = fs::read_to_string(fixture(&format!("{name}.jwt"))).unwrap();
+    let (signing_input, mac) = credential.rsplit_once('.').unwrap();
+    let key_set: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture(&format!("{name}.jwks.json"))).unwrap())
+            .unwrap();
+    let key = support::b64_decode(key_set["keys"][0]["k"].as_str().unwrap());
+    assert_eq!(key.len() * 8, 128);
+    assert!(
+        Hmac::<sha2::Sha256>::new_from_slice(&key)
+            .unwrap()
+            .chain_update(signing_input.as_bytes())
+            .verify_slice(&support::b64_decode(mac))
+            .is_ok()
+    );
+    for checks in ["strict", "lenient"] {
+        let out = verified(name, &["--key-set-checks", checks], 4);
+        assert_eq!(
+            codes(&out, "error"),
+            ["verify.key_too_short"],
+            "{checks}: {out}"
+        );
+        let short = finding(&out, "verify.key_too_short");
+        assert_eq!(short["attribution"], "input", "{checks}: {out}");
+        assert_eq!(
+            short["detail"],
+            json!({"type": "key_too_short", "algorithm": "HS256", "bits": 128, "minimum": 256}),
+            "{checks}: {out}"
+        );
+        assert_eq!(
+            out["proofs"][0]["outcome"], "not_attempted",
+            "{checks}: {out}"
+        );
+        assert!(
+            codes(&out, "warning")
+                .iter()
+                .all(|code| code != "verify.symmetric_proof"),
+            "{checks}: {out}"
+        );
+    }
+}
+
 /// In a `#[cfg(test)]` module so that the workspace's panic lints exempt it, as they do
 /// test functions (docs/reviews/milestone-0.md, gap 1).
 #[cfg(test)]

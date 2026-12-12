@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use helpers::{ROOT, configured_tables, guide, launch, picked, tables};
+use helpers::{ROOT, arguments, configured_tables, guide, launch, picked, tables};
 
 /// In a `#[cfg(test)]` module so that the workspace's panic lints exempt it, as they
 /// do test functions (docs/reviews/milestone-0.md, gap 1).
@@ -41,6 +41,38 @@ mod helpers {
             .unwrap()
             .iter()
             .map(|option| option.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A configuration's arguments, each that holds a picker of the configuration's own,
+    /// `${input:ID}` for any input but the input picker, once for each option it offers,
+    /// as in `fixtures/${input:hmacExample}.jwt`. The input picker, which cannot pass
+    /// `--key-set`, is read apart, by [`picked`].
+    pub fn arguments(launch: &Value, configuration: &Value) -> Vec<String> {
+        let pickers = launch["inputs"].as_array().unwrap();
+        configuration["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .flat_map(|arg| {
+                let picker = pickers.iter().find(|picker| {
+                    let id = picker["id"].as_str().unwrap();
+                    id != "input" && arg.contains(&format!("${{input:{id}}}"))
+                });
+                match picker {
+                    None => vec![arg.to_owned()],
+                    Some(picker) => {
+                        let variable = format!("${{input:{}}}", picker["id"].as_str().unwrap());
+                        picker["options"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|option| arg.replace(&variable, option.as_str().unwrap()))
+                            .collect()
+                    }
+                }
+            })
             .collect()
     }
 
@@ -112,9 +144,10 @@ mod helpers {
 }
 
 /// Each example and fixture is offered by the input picker, or named by a configuration
-/// of its own. A key set, and a credential with its key set beside it, are named by a
-/// configuration of their own only: the picker cannot pass `--key-set`
-/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-25).
+/// of its own, directly or through a picker of its own. A key set, and a credential with
+/// its key set beside it, are named by a configuration of their own only: the input picker
+/// cannot pass `--key-set` (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-25 and
+/// 2026-12-04).
 #[test]
 fn the_launch_configurations_offer_every_example_and_fixture() {
     let launch = launch();
@@ -124,10 +157,8 @@ fn the_launch_configurations_offer_every_example_and_fixture() {
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|c| c["args"].as_array().unwrap())
-        .map(|arg| arg.as_str().unwrap())
+        .flat_map(|c| arguments(&launch, c))
         .filter(|arg| dirs.iter().any(|d| arg.starts_with(&format!("{d}/"))))
-        .map(str::to_owned)
         .collect();
 
     let mut inputs = BTreeSet::new();
@@ -186,8 +217,8 @@ fn the_guide_breaks_in_functions_that_exist() {
 
 /// The line before each table of where to break names, alone, the launch configuration
 /// to run its rows with, and that configuration offers each row's input: in the input
-/// picker, or in its own arguments (DEVELOPMENT-PLAN.md, milestone 2, decided
-/// 2026-11-25).
+/// picker, or in its own arguments, with any picker of its own expanded
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-25 and 2026-12-04).
 #[test]
 fn each_table_names_a_configuration_that_offers_its_inputs() {
     let guide = guide();
@@ -212,18 +243,13 @@ fn each_table_names_a_configuration_that_offers_its_inputs() {
             .unwrap_or_else(|| {
                 panic!("docs/debugging.md: no configuration {configuration} in .vscode/launch.json")
             });
-        let args: Vec<&str> = found["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|arg| arg.as_str().unwrap())
-            .collect();
+        let args = arguments(&launch, found);
         for row in rows {
             let input = &row[1];
-            let offered = if args.contains(&"${input:input}") {
+            let offered = if args.iter().any(|arg| arg == "${input:input}") {
                 picked.contains(input)
             } else {
-                args.contains(&input.as_str())
+                args.contains(input)
             };
             assert!(
                 offered,
@@ -255,13 +281,7 @@ fn every_configuration_for_a_committed_input_has_a_table() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| {
-            c["args"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|arg| committed(arg.as_str().unwrap()))
-        })
+        .filter(|c| arguments(&launch, c).iter().any(|arg| committed(arg)))
         .map(|c| c["name"].as_str().unwrap())
         .filter(|name| !used.contains(*name))
         .collect();

@@ -62,7 +62,7 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
 
 ## The launch configurations
 
-`.vscode/launch.json` holds eight, in the Run and Debug view:
+`.vscode/launch.json` holds nine, in the Run and Debug view:
 
 - **vcrd: pick an input** asks for a subcommand, `verify` or `inspect`, and an input
   from `examples/` or `fixtures/`; type to filter the list. It passes
@@ -96,6 +96,11 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
 - **vcrd: alg-rs256** runs `verify fixtures/alg-rs256.jwt --key-set
   fixtures/alg-rs256.jwks.json`. The one member holds an RSA key, which decides, and
   the RS256 signature's proof is correct.
+- **vcrd: hmac** asks for an HMAC example, `alg-hs256`, `alg-hs384`, `alg-hs512` or
+  `weak-key-hs256`, and runs `verify fixtures/NAME.jwt --key-set fixtures/NAME.jwks.json`
+  with it. The one member holds an `oct` key. In the first three it decides, and the MAC's
+  proof is correct; `weak-key-hs256`'s key, 128 bits, is too short for HS256, and no proof
+  is made.
 - **vcrd: file in editor (current time)** runs the subcommand on the file in the active
   editor tab, with the system clock. Use it for a credential from outside the
   repository.
@@ -262,6 +267,17 @@ Run with **vcrd: alg-rs256**:
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
 | An RSA signature's length and range, checked before `rsa` verifies it (RFC 8017 §8.2.2) | `fixtures/alg-rs256.jwt` | `rsassa` | At the breakpoint: `algorithm`, `RS256`, and `signature`, 256 octets. Step Over: `expected`, the modulus's length in octets, and `n`, the modulus. Step Out: the value returned, `Correct` | `vcrd-core/src/suites/jws.rs` |
+
+Run with **vcrd: hmac**, choosing the row's example:
+
+| To see | Input | Break in | Look at | File |
+|---|---|---|---|---|
+| An HMAC key's length, then the MAC's, checked before `hmac` compares the MAC (RFC 7518 §3.2) | `fixtures/alg-hs256.jwt` | `hmac_sha2` | At the breakpoint: `algorithm`, `HS256`, `output`, 32, and `signature`, 32 octets. Step Over: `minimum`, 256 bits. Step Out: the value returned, `Correct` | `vcrd-core/src/suites/jws.rs` |
+| A key shorter than the hash's output, refused before any MAC is computed ([S2]) | `fixtures/weak-key-hs256.jwt` | `hmac_sha2` | Step Over: `minimum`, 256, and the return from the first `if`. Step Out: the value returned, `NotAttempted`, with `KeyTooShort`, `bits` 128 | `vcrd-core/src/suites/jws.rs` |
+| The finding that says what a correct MAC establishes (RFC 7515 §10.5) | `fixtures/alg-hs256.jwt` | `key_reports` | Step Over past `symmetric`: `true`, the deciding key being an `oct` key. Step Over to its last line: `findings`, which holds `SymmetricProof` | `vcrd-core/src/runner.rs` |
+
+The debugger shows a symmetric key's octets, in `key`, though `SymmetricKey`'s `Debug`
+leaves them out. The examples' keys are invented; a real key is a secret.
 
 ### Setting breakpoints
 

@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "k": "yMr1U-Mhdds1TbQyG0YaPhG8Ctidy66SYF9GWuVJWLrrjm8267cPHV6ukKOiItxRvj446SHe9ZgmL8HjrkMNYg",
+      "kid": "https://issuer.example/keys/hs512",
+      "kty": "oct"
+    }
+  ]
+}

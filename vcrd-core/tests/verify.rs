@@ -13,9 +13,9 @@ use vcrd_core::{
 };
 
 use support::{
-    NOW, ed448_jwk, issuer_did_and_kid, issuer_jwk, oct_jwk, other_jwk, proof_of, read, signed,
-    signed_by_other, unused_jwk, verified, verified_leniently, verified_opted_in,
-    verified_overriding, verified_with_key_set, verified_with_skew,
+    NOW, ed448_jwk, issuer_did_and_kid, issuer_jwk, maced, oct_jwk, oct_jwk_of, other_jwk,
+    proof_of, read, signed, signed_by_other, unused_jwk, verified, verified_leniently,
+    verified_opted_in, verified_overriding, verified_with_key_set, verified_with_skew,
 };
 
 #[cfg(test)]
@@ -892,7 +892,7 @@ fn one_key_in_two_members_is_a_warning_and_lists_both() {
         assert!(
             report.verify.findings().iter().any(|f| matches!(
                 &f.detail,
-                FindingDetail::KeySetKeyRepeated { thumbprint, members }
+                FindingDetail::KeySetKeyRepeated { thumbprint, members, algorithms: None }
                     if *thumbprint == key.thumbprint && members.len() == 2
             )),
             "{findings:?}"
@@ -1222,25 +1222,29 @@ fn with_no_issuer_key_a_member_with_another_kid_decides_only_when_lenient() {
     assert!(matches!(proof.outcome, ProofOutcome::Correct { .. }));
 }
 
-/// An `oct` member is kept, and, as the sole eligible key of an `HS256` proof, refused
-/// until slice 8: it has no thumbprint, and its `k` is masked unless the caller's
-/// designations show secrets.
+/// An `oct` member's key is listed and proved as any other's, not refused for its type
+/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04): it has no thumbprint, and its
+/// `k` is masked unless the caller's designations show secrets. The credential's
+/// signature is Ed25519's, so the proof is not correct.
 #[test]
-fn an_oct_member_is_refused_and_its_secret_masked() {
+fn an_oct_members_key_is_listed_and_its_secret_masked() {
     let report = verified_with_key_set(
         &signed(|h, _| h["alg"] = json!("HS256")),
         &json!({"keys": [oct_jwk()]}),
     );
     let (proof, findings) = proof_of(&report);
     assert!(
-        report.verify.findings().iter().any(|f| matches!(
-            &f.detail,
-            FindingDetail::CallerKeyTypeUnsupported { kty, crv: None, .. } if kty == "oct"
-        )),
+        report
+            .verify
+            .findings()
+            .iter()
+            .all(|f| !matches!(&f.detail, FindingDetail::CallerKeyTypeUnsupported { .. })),
         "{findings:?}"
     );
     let caller = &proof.key_provenance.keys[0];
-    assert_eq!(caller.refused, Some(Refusal::TypeUnsupported));
+    assert_eq!(caller.kinds, [KeySource::CallerSupplied]);
+    assert_eq!(caller.refused, None);
+    assert!(!matches!(caller.proof, ProofOutcome::Correct { .. }));
     assert_eq!(members(caller), [(0, None)]);
     assert_eq!(caller.thumbprint, None);
     assert_eq!(
@@ -1255,6 +1259,106 @@ fn an_oct_member_is_refused_and_its_secret_masked() {
             parameter: "k",
             value: None
         })
+    );
+}
+
+const SYMMETRIC_PROOF: &str = "verify.symmetric_proof";
+
+/// A correct MAC whose key decides establishes only that some holder of the key made it,
+/// the caller included (RFC 7515 §10.5): `verify.symmetric_proof` says so, a warning
+/// attributed to the input, naming the algorithm and the key (DEVELOPMENT-PLAN.md,
+/// milestone 2, decided 2026-12-06). The issuer is an `https:` URL, so the key set's key
+/// decides, with HS256, HS384 and HS512, each with a key of its minimum length.
+#[test]
+fn a_correct_mac_that_decides_is_named_symmetric() {
+    for (algorithm, octets) in [("HS256", 32), ("HS384", 48), ("HS512", 64)] {
+        let key = vec![5u8; octets];
+        let report = verified_with_key_set(
+            &maced(algorithm, &key, |_, _| {}),
+            &json!({"keys": [oct_jwk_of(&key)]}),
+        );
+        let (proof, findings) = proof_of(&report);
+        assert!(
+            matches!(proof.outcome, ProofOutcome::Correct { .. }),
+            "{algorithm}: {findings:?}"
+        );
+        assert!(
+            findings.contains(&(SYMMETRIC_PROOF, Attribution::Input, Severity::Warning)),
+            "{algorithm}: {findings:?}"
+        );
+        assert!(
+            findings.iter().all(|(_, _, s)| *s != Severity::Error),
+            "{algorithm}: {findings:?}"
+        );
+        let named = report
+            .verify
+            .findings()
+            .iter()
+            .find_map(|f| match &f.detail {
+                FindingDetail::SymmetricProof { algorithm, key } => Some((algorithm.clone(), key)),
+                _ => None,
+            });
+        let Some((named_algorithm, named_key)) = named else {
+            panic!("{algorithm}: {findings:?}")
+        };
+        assert_eq!(named_algorithm, algorithm);
+        assert_eq!(named_key.kinds, [KeySource::CallerSupplied], "{algorithm}");
+        assert_eq!(named_key.thumbprint, None, "{algorithm}");
+    }
+}
+
+/// No other proof is named symmetric: an incorrect MAC, a MAC by a key too short, a correct
+/// MAC by a key that does not decide, as the caller's key beside a `did:key` issuer key,
+/// and a correct signature by a public key. Each case's own finding shows it is the case
+/// it claims to be.
+#[test]
+fn no_other_proof_is_named_symmetric() {
+    let key = vec![5u8; 32];
+    let short = vec![5u8; 16];
+    let (issuer, kid) = issuer_did_and_kid();
+    let under_did_key = maced("HS256", &key, |h, p| {
+        h["kid"] = json!(kid);
+        p["issuer"] = json!(issuer);
+        p["iss"] = json!(issuer);
+    });
+    let cases = [
+        (
+            "incorrect",
+            maced("HS256", &key, |_, _| {}),
+            json!({"keys": [oct_jwk_of(&[6u8; 32])]}),
+            "verify.signature_invalid",
+        ),
+        (
+            "too short",
+            maced("HS256", &short, |_, _| {}),
+            json!({"keys": [oct_jwk_of(&short)]}),
+            "verify.key_too_short",
+        ),
+        (
+            "not deciding",
+            under_did_key,
+            json!({"keys": [oct_jwk_of(&key)]}),
+            "verify.non_deciding_key_proof_correct",
+        ),
+    ];
+    for (case, credential, key_set, own) in cases {
+        let report = verified_with_key_set(&credential, &key_set);
+        let (_, findings) = proof_of(&report);
+        assert!(
+            findings.iter().any(|(code, _, _)| *code == own),
+            "{case}: {findings:?}"
+        );
+        assert!(
+            findings.iter().all(|(code, _, _)| *code != SYMMETRIC_PROOF),
+            "{case}: {findings:?}"
+        );
+    }
+    let report = verified_with_key_set(&signed(|_, _| {}), &json!({"keys": [issuer_jwk()]}));
+    let (proof, findings) = proof_of(&report);
+    assert!(matches!(proof.outcome, ProofOutcome::Correct { .. }));
+    assert!(
+        findings.iter().all(|(code, _, _)| *code != SYMMETRIC_PROOF),
+        "public: {findings:?}"
     );
 }
 

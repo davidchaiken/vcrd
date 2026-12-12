@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "k": "tfU7ZiJlDZhpWADihqEppt0LWQg44eBuSGImNEPFkh9Rkep0rfRZqJ1Jle1ZwNvH",
+      "kid": "https://issuer.example/keys/hs384",
+      "kty": "oct"
+    }
+  ]
+}
