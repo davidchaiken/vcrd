@@ -1228,7 +1228,9 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   ARCHITECTURE §9's rows, each exit criterion against its fixture and test, the Closes
   list against ARCHITECTURE §10, slice 4's Linux run, and a CI job for the debugging
   image, which comes back for decision with what a build-only job would and would not
-  catch.
+  catch. Decided 2026-12-12, after round 1 changed no behavior: rounds 2 to 5 are one
+  round, round 2, which stops to report a behavior gap, and the CI job's decision,
+  before going on.
 - *The record*, `docs/reviews/milestone-2.md`, is laid out as milestone 1's. Each gap is
   a test that cites its section, shown failing, then fixed and shown passing; a new test
   that passes at its first run is shown failing on a planted fault instead. Each round
@@ -1240,6 +1242,25 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   implemented.
 - *Not in this slice.* The debugging guide is run again in slice 10, with 1.101. One pull
   request, with `make test-powerset` run once before it.
+- *Found in round 1.* RFC 7515 §10.6, a MUST on the RS algorithms, added to the texts.
+  Two checks missing, added: RFC 7520 §4.3's ES512 known answer, and a signature under
+  each RS or PS algorithm refused under each other. `JWS_ALGORITHMS_READ` moved to
+  2026-12-11, the registry unchanged.
+- *Found in round 2 (decided 2026-12-12).* A JWK whose members the thumbprint covers hold
+  a character JSON must escape has no RFC 7638 thumbprint, so it is not a key
+  (`key_invalid`). A `did:key` EC key whose first octet is not `0x02` or `0x03` is
+  `point_invalid`: `sec1` reads `0x05`, a compact point, at the compressed length. The
+  maintainer converted FIPS 186-5 and SEC 1 to text with `pdftotext`, since the PDFs
+  could not be read here. RFC 8725 §3.1's one key, one algorithm stays the departure
+  ARCHITECTURE §8 records.
+- *The debugging image in CI (decided 2026-12-12).* A build-only job, in a workflow of its
+  own, `.github/workflows/debugging-image.yml`, running `make debug-image` on x86_64 when
+  `docker/`, `rust-toolchain.toml` or the workflow changes, and weekly. ci-ok does not
+  wait for it, so that a network failure never blocks a merge. A build shows that each pin
+  the image fetches still resolves, that the x86_64 stage builds, which the maintainer's
+  Mac does not build, and that CodeLLDB's lldb and its Python run; not that lldb shows
+  vcrd's values correctly. No CI job (slice 4) and deferring to slice 10 were the other
+  choices.
 
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
@@ -1486,7 +1507,8 @@ while features are being added. The tasks known so far:
 - *The debugging image*: its apt snapshot time, its base image's digest and its CodeLLDB
   version moved together, and the debugging guide run again (milestone 2, slice 4).
   CodeLLDB on the maintainer's Mac updates itself in VS Code, so the image's version falls
-  behind unless it is moved with it.
+  behind unless it is moved with it. The debugging-image workflow's weekly build fails
+  when a pin stops resolving (milestone 2, slice 9).
 - *The image's Ubuntu release*, following CI's `ubuntu-latest` to the next LTS, every two
   years or so.
 - *The weekly CI run's failures*: a new RustSec advisory against an unchanged `Cargo.lock`.

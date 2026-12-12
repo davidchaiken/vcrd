@@ -360,6 +360,15 @@ impl Jwk {
                 .get(member)
                 .and_then(Json::as_str)
                 .ok_or(JwkProblem::MemberMissing { member })?;
+            // RFC 7638 §3.3: a thumbprint's input has no escaped characters, so a value
+            // with one JSON must escape (RFC 7159 §7) leaves the key with no thumbprint. No
+            // key type's values hold one, as §3.3 expects, so it is not a key.
+            if value
+                .chars()
+                .any(|c| matches!(c, '"' | '\\' | '\u{0}'..='\u{1f}'))
+            {
+                return Err(JwkProblem::KeyInvalid);
+            }
             members.push((member, value.to_owned()));
         }
         let public = PublicJwk { members };
@@ -1532,6 +1541,11 @@ fn decode_did_key(identifier: &str) -> Result<DidKey, DidKeyProblem> {
                 found: key.len(),
             });
         }
+        // `sec1` also reads 0x05, a "compact" point of x alone, at this length, which SEC 1
+        // v2.0 §2.3.4 does not define and would give a key a second `did:key`.
+        if !matches!(key.first(), Some(0x02 | 0x03)) {
+            return Err(DidKeyProblem::PointInvalid);
+        }
         return ec_key(crv, key)
             .map(DidKey::Usable)
             .ok_or(DidKeyProblem::PointInvalid);
@@ -2315,6 +2329,29 @@ mod tests {
         assert_eq!(secp256k1.key, Err(Unusable::Unsupported));
     }
 
+    /// SEC 1 v2.0 §2.3.4 decodes a point whose first octet is 0x00, 0x02, 0x03 or 0x04,
+    /// and no other. `sec1` also reads 0x05, a "compact" point of x alone, at a compressed
+    /// point's length. A `did:key` holds a compressed point (did:key v0.9's table), so a
+    /// compact one is not a point: otherwise a key could have a second `did:key`.
+    #[test]
+    fn refuses_a_compact_ec_point_in_a_did_key() {
+        for EcKey {
+            crv,
+            code,
+            compressed,
+            ..
+        } in ec_keys()
+        {
+            let mut compact = compressed.clone();
+            compact[0] = 0x05;
+            assert_eq!(
+                undecodable(&did_key(&codec(code), &compact)),
+                DidKeyProblem::PointInvalid,
+                "{crv}"
+            );
+        }
+    }
+
     /// Each way the did:key v0.9 decoding can fail is named: the multibase prefix
     /// (Create, step 3), the base58btc and the multicodec header (Decode Public Key),
     /// the key's length and its encoding (Signature Method Creation, steps 3 and 4).
@@ -2661,6 +2698,21 @@ mod tests {
             jwk(r#"{"kty": "OKP", "crv": "Ed25519", "x": "AAAA"}"#),
             Err(JwkProblem::KeyInvalid)
         );
+    }
+
+    /// RFC 7638 §3.3: a thumbprint's input has no escaped characters, so a JWK whose
+    /// required members hold a quotation mark, a reverse solidus or a control character
+    /// (RFC 7159 §7) has no thumbprint RFC 7638 defines. Each key type vcrd reads has
+    /// printable values, base64url or a curve's name, so such a JWK is not a key.
+    #[test]
+    fn a_jwk_without_an_rfc7638_thumbprint_is_invalid() {
+        for text in [
+            r#"{"kty": "EC", "crv": "P-256\"", "x": "AA", "y": "AA"}"#,
+            r#"{"kty": "EC", "crv": "secp256k1", "x": "A\\A", "y": "AA"}"#,
+            r#"{"kty": "OKP", "crv": "Ed448\u0001", "x": "AA"}"#,
+        ] {
+            assert_eq!(jwk(text), Err(JwkProblem::KeyInvalid), "{text}");
+        }
     }
 
     fn with_embedded(issuer: Option<String>, x: &str) -> Resolution {
