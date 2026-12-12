@@ -683,7 +683,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** None.
 - **Standard.** [RFC 7515] §5.2, which tells a verifier to reject an algorithm it does not
-  accept; [RFC 7518] §3.6 defines `none`. vcrd's rule is [ARCHITECTURE] §8.
+  accept; [RFC 7518] §3.6 defines `none`, and says that an implementation must not accept
+  an unsecured JWS by default, nor let an application accept them all at once. vcrd
+  accepts no unsecured JWS, and no option changes that. IANA's registry lists `none` as deprecated.
+  vcrd's rule is [ARCHITECTURE] §8.
 - **Remedy.** The credential is not signed. Obtain a signed one.
 
 ### <a id="verify.algorithm_unsupported"></a>`verify.algorithm_unsupported`
@@ -778,7 +781,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   the algorithm names. For RSA, [RFC 7518] §3.3 with [RFC 8017] §8.2.2 (RSASSA-PKCS1-v1_5),
   and §3.5 with [RFC 8017] §8.1.2 (RSASSA-PSS, with MGF1 on the same hash and a salt as
   long as the hash's output). A PSS signature with a salt of another length is this
-  finding too. For HMAC, [RFC 7518] §3.2, compared with `hmac`'s `Mac::verify_slice`, as
+  finding too, and so is a signature under another RS or PS algorithm: vcrd verifies with
+  the hash `alg` names, never with the one an RSASSA-PKCS1-v1_5 signature names
+  ([RFC 7515] §10.6). For HMAC, [RFC 7518] §3.2, compared with `hmac`'s `Mac::verify_slice`, as
   its documentation shows, for the comparison "in a constant-time manner" §3.2 requires.
 - **Remedy.** Any change to a segment invalidates the signature, re-encoding included.
   Compare `key_provenance` with the key the issuer says it signed with.

@@ -1202,6 +1202,45 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   limit. `vcrd-core/tests/key_set_timing.rs`, run on demand by `make test-timing`, measures
   it, and milestone 3's note on those loops records the numbers.
 
+**Decided 2026-12-11**, before slice 9 (the milestone review):
+
+- *The texts.* RFC 2104, 7515, 7517, 7518, 7520, 7638, 8017, 8037, 8725 and 9864 as
+  plain text, and FIPS 186-5 and SEC 1 v2.0 as PDF, are read from the maintainer's
+  downloads of 2026-12-11 in `./tmp`, which nothing reads and nothing commits. The
+  web-fetch tool quotes at most 125 characters from rfc-editor.org, too few to abridge a
+  sentence from. did:key v0.9, VC-JOSE-COSE, IANA's JOSE registries and the multicodec
+  table are read through the web-fetch tool, as milestone 1 read them.
+- *The crates' code* is read as `cargo` downloaded it, in `~/.cargo/registry/src`, as
+  milestone 1 read `ed25519-dalek`'s: the folders of `rsa` 0.10.0, `ecdsa` 0.17.1, `p256`
+  and `p384` 0.14.0 and `p521` 0.14.1, each read approved by the maintainer. Reading it
+  on docs.rs through the web-fetch tool was the other choice.
+- *Two sections added* to the milestone review's list, which slice 8's code and records
+  cite: RFC 7515 §10.5, for `verify.symmetric_proof`, and RFC 2104 §2, on which
+  `SymmetricKey::hmac_block_key` rests.
+- *Rounds*, one or two texts at a time, each one commit with `make ci-ok` passing:
+  (1) algorithms: RFC 7518 §3.1–3.6, RFC 9864 §2.1, IANA's JWS algorithm names, RFC 7515
+  §10.5, and the known answers of RFC 7515 A.1–A.4 and RFC 7520 §4.1–4.4; (2) keys: RFC
+  7517, RFC 7518 §2 and §6.1–6.4, RFC 7638, RFC 8037, RFC 2104 §2, and did:key v0.9's
+  create and read algorithms with each codec's source; (3) under the suite: RFC 8017
+  §8.1.2, §8.2.2 and §9.1.2 with `rsa`'s code, and FIPS 186-5 §6.4.2 and SEC 1 v2.0
+  §2.3.3–2.3.4 with `ecdsa`'s and the curve crates'; (4) key policy: RFC 8725 §3.1–3.5
+  and §3.8, and VC-JOSE-COSE §4.1–4.2 and §5; (5) the records: the terminology check,
+  ARCHITECTURE §9's rows, each exit criterion against its fixture and test, the Closes
+  list against ARCHITECTURE §10, slice 4's Linux run, and a CI job for the debugging
+  image, which comes back for decision with what a build-only job would and would not
+  catch.
+- *The record*, `docs/reviews/milestone-2.md`, is laid out as milestone 1's. Each gap is
+  a test that cites its section, shown failing, then fixed and shown passing; a new test
+  that passes at its first run is shown failing on a planted fault instead. Each round
+  completes the `docs/findings.md` entries of its texts.
+- *Seen while preparing*, to confirm in their rounds: RFC 7520 §4.3 (ES512) has no
+  known-answer test; three of ARCHITECTURE §9's rows (checks not performed, malformed
+  input, leakage through output) read "designed" or "in the prototype", though each is
+  implemented and tested; [C3] is not struck through, though its decision is
+  implemented.
+- *Not in this slice.* The debugging guide is run again in slice 10, with 1.101. One pull
+  request, with `make test-powerset` run once before it.
+
 **Delivers.** `vcrd verify` for RFC 7518's signature algorithms, with caller keys, the
 embedded-key opt-in, the override opt-in and the allowlist; the keys and their proofs'
 results for every row of ARCHITECTURE §8's key and proof table.
