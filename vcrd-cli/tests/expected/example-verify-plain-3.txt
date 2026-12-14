@@ -1,4 +1,6 @@
 status: passed
+input.source: file
+input.path: examples/ed25519.jwt
 exit_code: 0
 input.bytes: 921
 input.depth: 3

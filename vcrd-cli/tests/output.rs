@@ -19,7 +19,7 @@ use helpers::{CASES, expected_path, run, verify, words};
 mod helpers {
     use std::path::PathBuf;
 
-    use crate::support::{EXAMPLE, NOW, fixture, vcrd};
+    use crate::support::{NOW, vcrd};
 
     /// A case: its file's name, the arguments after the operation and input, and the
     /// input, a fixture's name or text on stdin.
@@ -129,6 +129,27 @@ mod helpers {
             Input::None,
             &["--now", "yesterday", "credential.jwt"],
         ),
+        // The key set beside the input, just after the status, and its size from
+        // level 2 (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
+        case(
+            "alg-hs256-verify-text-1",
+            "verify",
+            Input::Fixture("alg-hs256.jwt"),
+            &["--key-set", "fixtures/alg-hs256.jwks.json"],
+        ),
+        case(
+            "alg-hs256-verify-plain-2",
+            "verify",
+            Input::Fixture("alg-hs256.jwt"),
+            &[
+                "--key-set",
+                "fixtures/alg-hs256.jwks.json",
+                "--format",
+                "plain",
+                "--verbosity",
+                "2",
+            ],
+        ),
     ];
 
     pub fn expected_path(case: &Case) -> PathBuf {
@@ -137,18 +158,24 @@ mod helpers {
             .join(format!("{}.txt", case.name))
     }
 
+    /// The repository's root. The cases run from it and name their files by paths
+    /// relative to it, since the output shows each path as given, and an absolute one
+    /// would differ from one checkout to another.
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
     /// The case's stdout.
     pub fn run(case: &Case) -> String {
         let mut command = vcrd();
+        command.current_dir(ROOT);
         if !case.operation.is_empty() {
             command.arg(case.operation);
         }
         match case.input {
             Input::Example => {
-                command.arg(EXAMPLE);
+                command.arg("examples/ed25519.jwt");
             }
             Input::Fixture(name) => {
-                command.arg(fixture(name));
+                command.arg(format!("fixtures/{name}"));
             }
             Input::Stdin(text) => {
                 command.write_stdin(text);

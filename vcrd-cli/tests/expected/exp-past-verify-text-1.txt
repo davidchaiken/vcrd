@@ -1,4 +1,5 @@
  Status                verify_failed
+ Input                 fixtures/exp-past.jwt
  Kind                  credential
  Issuer                did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
  Types                 VerifiableCredential, ExampleDegreeCredential

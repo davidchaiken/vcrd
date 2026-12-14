@@ -26,7 +26,7 @@ use clap::Parser;
 use clap::error::ErrorKind;
 use vcrd_core::{
     AlgorithmAllowlist, Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks,
-    KeySetError, Limits, Registry, SystemClock,
+    KeySetError, Limits, Origin, Registry, SystemClock,
 };
 
 use args::{Cli, Operation, OutputFormat};
@@ -44,6 +44,15 @@ fn main() -> ExitCode {
     let verbosity = cli.options.verbosity;
     let unsafe_level = cli.options.unsafe_level;
     let (operation, file) = cli.operation();
+    // The input as the command line names it, reported in every result from here on,
+    // caller errors included (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
+    let input_origin = match file {
+        Some(path) => file_origin(path),
+        None => Origin {
+            source: "stdin".to_owned(),
+            path: None,
+        },
+    };
 
     let designations = match unsafe_level {
         0 => Designations::mask_claims(),
@@ -81,7 +90,8 @@ fn main() -> ExitCode {
                 let message = format!("--algorithms: {error}");
                 eprintln_unless_quiet(verbosity, &message);
                 let envelope =
-                    view::caller_error("algorithms_invalid", message).with_warnings(warnings);
+                    view::caller_error("algorithms_invalid", message, Some(&input_origin))
+                        .with_warnings(warnings);
                 return emit(&envelope, format, verbosity);
             }
         },
@@ -100,10 +110,11 @@ fn main() -> ExitCode {
     let key_set = match key_set_path {
         None => None,
         Some(path) => match read_key_set(path, &limits, checks) {
-            Ok(key_set) => Some(key_set),
+            Ok(key_set) => Some(key_set.with_origin(file_origin(path))),
             Err((code, message)) => {
                 eprintln_unless_quiet(verbosity, &message);
-                let envelope = view::caller_error(code, message).with_warnings(warnings);
+                let envelope =
+                    view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
                 return emit(&envelope, format, verbosity);
             }
         },
@@ -115,7 +126,8 @@ fn main() -> ExitCode {
     .clock_skew(skew)
     .limits(limits)
     .designations(designations)
-    .key_policy(key_policy);
+    .key_policy(key_policy)
+    .input_origin(input_origin.clone());
     if let Some(key_set) = key_set {
         builder = builder.key_set(key_set);
     }
@@ -128,7 +140,8 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err((code, message)) => {
             eprintln_unless_quiet(verbosity, &message);
-            let envelope = view::caller_error(code, message).with_warnings(warnings);
+            let envelope =
+                view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
             return emit(&envelope, format, verbosity);
         }
     };
@@ -161,11 +174,21 @@ fn usage_error(error: &clap::Error, raw: &[OsString]) -> ExitCode {
     let (format, verbosity) = args::prescan(raw);
     let message = error.render().to_string();
     eprintln_unless_quiet(verbosity, message.trim_end());
+    // A command line not understood names no input.
     emit(
-        &view::caller_error("usage", message.trim_end().to_owned()),
+        &view::caller_error("usage", message.trim_end().to_owned(), None),
         format,
         verbosity,
     )
+}
+
+/// A file named on the command line: its path as given, never made absolute, written as
+/// `Path::display` writes it, as caller errors' messages are.
+fn file_origin(path: &Path) -> Origin {
+    Origin {
+        source: "file".to_owned(),
+        path: Some(path.display().to_string()),
+    }
 }
 
 struct Input {

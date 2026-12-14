@@ -12,10 +12,10 @@ use vcrd_core::{
     Attribution, Base64urlProblem, BlockReason, Check, ClaimLocation, Context, CritProblem,
     DateField, DeclaredAlgorithm, DidKeyProblem, Document, DocumentKind, Finding, FindingDetail,
     IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment, KeyRef, KeySecret,
-    KeySetMemberProblem, KeySourceKind, KeyType, LanguageValueProblem, LeafClass, MemberExclusion,
-    MemberRef, Missing, NotDeciding, NotEvaluatedReason, Phase, PhaseOutcome, ProofOutcome,
-    PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation, Revealed, Severity,
-    Treatment, Validity, ValueKind, WeakKeyCriterion, render,
+    KeySetChecks, KeySetMemberProblem, KeySetSummary, KeySourceKind, KeyType, LanguageValueProblem,
+    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Origin, Phase,
+    PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation,
+    Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
@@ -79,6 +79,10 @@ pub struct ErrorView {
 #[derive(Debug, Serialize)]
 pub struct ResultView {
     pub input: InputView,
+    /// The caller's key set, when verify read one; once for the run, so never in a
+    /// contained result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_set: Option<KeySetView>,
     pub phases: PhasesView,
     pub proofs: Vec<ProofView>,
     pub findings: Vec<FindingView>,
@@ -103,11 +107,57 @@ pub struct RevealView {
 
 #[derive(Debug, Serialize)]
 pub struct InputView {
+    /// `file` or `stdin`; absent when the command line was not understood, so that no
+    /// input was identified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The file's path as given on the command line, never made absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<&'static str>,
+}
+
+impl InputView {
+    fn with_origin(origin: Option<&Origin>, bytes: usize) -> InputView {
+        InputView {
+            source: origin.map(|o| o.source.clone()),
+            path: origin.and_then(|o| o.path.clone()),
+            bytes,
+            depth: None,
+            format: None,
+        }
+    }
+}
+
+/// The caller's key set (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
+#[derive(Debug, Serialize)]
+pub struct KeySetView {
+    /// As given on the command line, never made absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub bytes: usize,
+    /// Every JWK in its `keys`, those ignored or set aside as weak included.
+    pub members: usize,
+    /// `strict` or `lenient`, `--key-set-checks`.
+    pub checks: &'static str,
+}
+
+impl From<&KeySetSummary> for KeySetView {
+    fn from(summary: &KeySetSummary) -> Self {
+        KeySetView {
+            path: summary.origin.as_ref().and_then(|o| o.path.clone()),
+            bytes: summary.bytes,
+            members: summary.members,
+            checks: match summary.checks {
+                KeySetChecks::Strict => "strict",
+                KeySetChecks::Lenient => "lenient",
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -334,8 +384,9 @@ pub fn envelope(report: &Report, ctx: &Context, size: Option<u64>) -> Envelope {
     }
 }
 
-/// The envelope for a caller error: no phase ran (ARCHITECTURE §4, `vcrd-cli`).
-pub fn caller_error(code: &'static str, message: String) -> Envelope {
+/// The envelope for a caller error: no phase ran (ARCHITECTURE §4, `vcrd-cli`). `input`
+/// is the input the command line named, when it was understood.
+pub fn caller_error(code: &'static str, message: String, input: Option<&Origin>) -> Envelope {
     let not_run = || PhaseView {
         outcome: "not_reached",
         blocked_by: None,
@@ -349,11 +400,8 @@ pub fn caller_error(code: &'static str, message: String) -> Envelope {
         warnings: Vec::new(),
         error: Some(ErrorView { code, message }),
         result: ResultView {
-            input: InputView {
-                bytes: 0,
-                depth: None,
-                format: None,
-            },
+            input: InputView::with_origin(input, 0),
+            key_set: None,
             phases: PhasesView {
                 parse: not_run(),
                 inspect: not_run(),
@@ -374,10 +422,11 @@ fn result(report: &Report, rendered: Option<&Rendered>, size: Option<u64>) -> Re
     let document = report.parse.output().and_then(|p| p.document.as_ref());
     ResultView {
         input: InputView {
-            bytes: report.input.bytes,
             depth: report.input.depth,
             format: report.input.format.map(|f| f.0),
+            ..InputView::with_origin(report.input.origin.as_ref(), report.input.bytes)
         },
+        key_set: report.key_set.as_ref().map(KeySetView::from),
         phases: PhasesView {
             parse: phase(&report.parse),
             inspect: phase(&report.inspect),

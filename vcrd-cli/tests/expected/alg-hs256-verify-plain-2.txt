@@ -1,0 +1,45 @@
+status: passed
+input.source: file
+input.path: fixtures/alg-hs256.jwt
+key_set.path: fixtures/alg-hs256.jwks.json
+key_set.bytes: 159
+key_set.members: 1
+key_set.checks: strict
+exit_code: 0
+input.bytes: 736
+input.depth: 3
+format.id: vc-jose
+format.profile: vc-jose-cose
+credential.kind: credential
+credential.issuer: https://issuer.example
+credential.types: VerifiableCredential, ExampleDegreeCredential
+credential.validity: current
+credential.valid_from: 2026-01-01T00:00:00Z
+credential.valid_until: 2031-01-01T00:00:00Z
+phases.parse: outcome=passed
+phases.inspect: outcome=passed findings=inspect.kid_without_thumbprint
+phases.verify: outcome=passed findings="verify.issuer_key_not_obtained, verify.symmetric_proof"
+proofs[0].suite: jws
+proofs[0].algorithm: HS256
+proofs[0].outcome: correct
+proofs[0].validity: unbounded
+proofs[0].key_provenance.deciding: 0
+proofs[0].key_provenance.keys[0].kinds: caller_supplied
+proofs[0].key_provenance.keys[0].members[0].index: 0
+proofs[0].key_provenance.keys[0].members[0].kid: https://issuer.example/keys/hs256
+proofs[0].key_provenance.keys[0].jwk: {"kty":"oct"}
+proofs[0].key_provenance.keys[0].masked: k
+proofs[0].key_provenance.keys[0].proof: correct
+format.header.alg: type=string value=HS256 visibility=non_sensitive
+format.header.cty: type=string value=vc visibility=non_sensitive
+format.header.kid: type=string value=https://issuer.example/keys/hs256 visibility=non_sensitive
+format.header.typ: type=string value=vc+jwt visibility=non_sensitive
+credential.claims.credentialSubject.degree.name: type=string value=(masked) visibility=masked
+credential.claims.credentialSubject.degree.type: type=string value=(masked) visibility=masked
+credential.claims.credentialSubject.id: type=string value=(masked) visibility=masked
+credential.claims.id: type=string value=(masked) visibility=masked
+findings[0]: code=inspect.kid_without_thumbprint attribution=input severity=warning kid=https://issuer.example/keys/hs256
+findings[1]: code=verify.issuer_key_not_obtained attribution=vcrd severity=warning issuer=https://issuer.example method=https reason=method_unsupported
+findings[2]: code=verify.symmetric_proof attribution=input severity=warning algorithm=HS256 key.kinds=caller_supplied key.members="{\"index\":0,\"kid\":\"https://issuer.example/keys/hs256\"}"
+not_evaluated.issuer_accreditation: reason=not_implemented
+not_evaluated.context_resolution: reason=not_implemented

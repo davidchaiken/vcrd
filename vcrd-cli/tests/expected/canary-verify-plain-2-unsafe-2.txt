@@ -1,4 +1,6 @@
 status: inspect_failed
+input.source: file
+input.path: fixtures/canary.jwt
 exit_code: 3
 input.bytes: 1054
 input.depth: 3
