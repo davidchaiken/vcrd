@@ -45,7 +45,7 @@ pub use finding::{
     NotDeciding, Severity, WeakKeyCriterion,
 };
 pub use json::{DuplicateName, Json, Member, nesting_depth};
-pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, NotJwkSet};
+pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, KeySetSummary, NotJwkSet};
 pub use keys::{
     Jwk, Key, KeyProvenance, KeyReport, KeySecret, KeySource, PublicJwk, PublicKey, Refusal,
     SymmetricKey,
@@ -60,8 +60,8 @@ pub use registry::{
 };
 pub use report::{
     BlockReason, Blocked, Check, Disclosure, FormatDetail, InputSummary, InspectOutput, Missing,
-    NotEvaluated, NotEvaluatedReason, ParseOutput, Phase, PhaseOutcome, ProofOutcome, ProofResult,
-    Report, Validity, VerifyOutput,
+    NotEvaluated, NotEvaluatedReason, Origin, ParseOutput, Phase, PhaseOutcome, ProofOutcome,
+    ProofResult, Report, Validity, VerifyOutput,
 };
 
 /// Runs the parse and inspect phases (REQUIREMENTS §4, §8).

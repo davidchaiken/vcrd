@@ -232,7 +232,10 @@ pub fn inspect(bytes: &[u8], ctx: &Context, registry: &Registry) -> Report;
 pub fn verify(bytes: &[u8], ctx: &Context, registry: &Registry) -> Report;
 
 pub struct Report {
-    pub input: InputSummary,
+    pub input: InputSummary,          // with the input's origin, as the access mode says
+    /// The caller's key set, with its origin, under verify; once per run, so `None` in
+    /// a contained result.
+    pub key_set: Option<KeySetSummary>,
     pub parse: PhaseOutcome<ParseOutput>,
     pub inspect: PhaseOutcome<InspectOutput>,
     pub verify: PhaseOutcome<VerifyOutput>,
@@ -378,10 +381,12 @@ disclosure, which is neither present nor absent (§10 [Q3]).
 One structure carries everything REQUIREMENTS §6 requires to be injected rather than read
 from ambient state: the clock, the clock-skew tolerance, the algorithm policy, the key
 store, the embedded-key opt-in, the limits, the expected challenge and domain, and the
-redaction designations. It is built with a builder that takes the clock positionally,
-because the clock has no default. Nine items were comfortable in the prototype, and one
-structure is still the right shape as designations and future resolvers are added
-("Answered as a side effect" in the findings).
+redaction designations. It also carries the input's origin, which no phase consults: the
+access mode supplies it, and core passes it to the result, as it does the key set's
+(DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13). It is built with a builder that
+takes the clock positionally, because the clock has no default. Nine items were
+comfortable in the prototype, and one structure is still the right shape as designations
+and future resolvers are added ("Answered as a side effect" in the findings).
 
 ### Typed data, not raw JSON values
 
@@ -554,6 +559,7 @@ cap bounded nothing; it also reported the depth of the *encoded* token, which is
 | key store, embedded-key opt-in | key resolution |
 | expected challenge and domain | verification of presentations (not yet designed) |
 | redaction designations | claim rendering (§7) |
+| the input's origin, and the key set's | no phase: passed to the `Report` as given |
 
 Key resolution belongs to neither trait. The format supplies hints and the suite receives
 a resolved key; a format that resolved keys would be deciding what to trust (finding 4).

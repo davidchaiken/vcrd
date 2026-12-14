@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use crate::algorithms::AlgorithmAllowlist;
 use crate::key_set::KeySet;
 use crate::redact::Designations;
+use crate::report::Origin;
 
 /// The current time. Core has no default clock (REQUIREMENTS §6).
 pub trait Clock: Send + Sync {
@@ -96,6 +97,7 @@ pub struct Context {
     key_policy: KeyPolicy,
     key_set: Option<KeySet>,
     algorithms: Option<AlgorithmAllowlist>,
+    input_origin: Option<Origin>,
 }
 
 impl Context {
@@ -110,6 +112,7 @@ impl Context {
                 key_policy: KeyPolicy::default(),
                 key_set: None,
                 algorithms: None,
+                input_origin: None,
             },
         }
     }
@@ -147,6 +150,12 @@ impl Context {
     pub fn algorithms(&self) -> Option<&AlgorithmAllowlist> {
         self.algorithms.as_ref()
     }
+
+    /// Where the input came from, as the access mode says; the result reports it, and
+    /// no phase consults it.
+    pub fn input_origin(&self) -> Option<&Origin> {
+        self.input_origin.as_ref()
+    }
 }
 
 impl std::fmt::Debug for Context {
@@ -159,6 +168,7 @@ impl std::fmt::Debug for Context {
             .field("key_policy", &self.key_policy)
             .field("key_set", &self.key_set)
             .field("algorithms", &self.algorithms)
+            .field("input_origin", &self.input_origin)
             .finish()
     }
 }
@@ -195,6 +205,11 @@ impl ContextBuilder {
 
     pub fn algorithms(mut self, algorithms: AlgorithmAllowlist) -> Self {
         self.context.algorithms = Some(algorithms);
+        self
+    }
+
+    pub fn input_origin(mut self, origin: Origin) -> Self {
+        self.context.input_origin = Some(origin);
         self
     }
 
