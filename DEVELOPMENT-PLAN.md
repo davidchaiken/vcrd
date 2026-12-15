@@ -1406,15 +1406,20 @@ timing test makes them.
 
 **Decided 2026-12-13**, before slice 1 (the result's shape):
 
-- *[Q2].* A key that does not apply is omitted, and `null` means that a key that applies
-  has no value: `proofs[].algorithm` when the input declares none, and in finding
-  details `segment`, `size`, `value`, `value_date_time` and `replacement`. A masked value
-  has no `value` key, so that it cannot be taken for a revealed JSON `null`.
-  docs/output.md's "Present" columns say when each key appears. A consumer that wants
-  one shape per object selects keys by name, which jq's `{a, b}` does, giving `null` for
-  a key that is absent. Every key always present, `null` or `[]` when there is none, was
-  the other choice. A test checks the rule over the JSON of every committed fixture and
-  example, under inspect and under verify.
+- *[Q2].* A key with no value is omitted, whether it does not apply or applies and has
+  none, in the envelope and in a finding's `detail` alike. The output's one `null` is a
+  credential's own JSON `null`, the `value` of a leaf whose `type` is `null`; a masked
+  value has no `value` key, so that it cannot be taken for a revealed `null`.
+  docs/output.md's "Present" columns say when each key appears, and docs/findings.md
+  when each detail member is absent. A consumer that wants one shape per object selects
+  keys by name, which jq's `{a, b}` does, giving `null` for a key that is absent. Every
+  key always present, `null` or `[]` when there is none, was the other choice. A test
+  checks the rule over the JSON of every committed fixture and example, under inspect
+  and verify, masked and with `--unsafe=2`, and over the caller errors. *Revised
+  2026-12-14*: this block first kept `null` for a key that applies and has no value,
+  naming `proofs[].algorithm` and five detail members; the output had about fifteen, and
+  had judged a key set member's missing `kid` both ways. One rule needs no such
+  judgment.
 - *The input's origin*: a `source` and an optional `path`, which the access mode supplies
   through `ContextBuilder::input_origin` and core passes through `Report` unchanged. The
   CLI supplies `file` or `stdin`, and the path as given, never made absolute, written as

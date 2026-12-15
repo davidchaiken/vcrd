@@ -242,7 +242,7 @@ fn a_secp256k1_did_key_and_es256k_are_each_named() {
     finding(&out, "verify.algorithm_unsupported", "vcrd", "error");
     let key = &out["proofs"][0]["key_provenance"]["keys"][0];
     assert_eq!(key["refused"], "type_unsupported");
-    assert_eq!(key["thumbprint"], json!(null));
+    assert_eq!(key.get("thumbprint"), None, "{key}");
 }
 
 /// RFC 9864 §2.2: `Ed25519` is EdDSA with the Ed25519 parameter set, which is what
@@ -604,7 +604,7 @@ fn a_header_member_of_the_wrong_type_is_reported() {
         json!({"type": "algorithm_invalid", "found": "number"})
     );
     assert_eq!(out["proofs"][0]["outcome"], "not_attempted");
-    assert_eq!(out["proofs"][0]["algorithm"], json!(null));
+    assert_eq!(out["proofs"][0].get("algorithm"), None, "{out}");
 }
 
 /// RFC 7519 §4.1.3: a processor not named in `aud` must reject the JWT. vcrd is not told

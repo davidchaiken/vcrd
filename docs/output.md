@@ -266,7 +266,7 @@ One object for each proof the input carries, whether or not verify ran:
 | Key | Present | Value |
 |---|---|---|
 | `suite` | always | the proof suite, such as `jws` |
-| `algorithm` | always | the algorithm the input declares, which vcrd checks and never obeys; `null` when there is none |
+| `algorithm` | when the input declares one | the algorithm the input declares, which vcrd checks and never obeys |
 | `outcome` | always | the proof's result with the deciding proof key: `correct`, `incorrect`, or `not_attempted` (no key could decide, or the algorithm or the signature ruled out every proof; the findings say which) |
 | `key_provenance` | always | each key and which decides (above); `keys` is empty when verify did not run |
 | `validity` | when verify ran | where the clock falls relative to the proof's own times: `current`, `expired`, `not_yet_valid`, `unbounded` (no times) or `unknown` (a time that is not a number). For a JWT these are `nbf` and `exp`, the times of the signature, separate from the credential's own validity period in `credential.validity` |
@@ -556,7 +556,7 @@ vcrd verify fixtures/exp-past.jwt --now 2026-10-01T00:00:00Z --format json | jq 
 ```
 
 `value` is `exp` as written, in seconds since 1970-01-01T00:00:00Z; `value_date_time` is
-the same instant, `null` if it is outside the years -9999 to 9999.
+the same instant, absent if it is outside the years -9999 to 9999.
 
 A credential with no `issuer` that carries its signer's key in the header's `jwk`. With no
 issuer key, vcrd refuses the embedded key, `refused: embedded_key_alone`, so no key
@@ -564,8 +564,8 @@ decides: there is no `deciding`, `outcome` is `not_attempted`, and verify fails,
 attributed to the caller's policy. `proof: correct` says the signature holds for the
 refused key: the credential was signed by whoever holds that key, which is all a key the
 credential asserts about itself can show. `verify.non_deciding_key_proof_correct` says the
-same as a finding. With no deciding proof key, the `info` finding for `EdDSA` has
-`replacement: null`.
+same as a finding. With no deciding proof key, the `info` finding for `EdDSA` has no
+`replacement`.
 
 ```bash
 vcrd verify fixtures/embedded-jwk-only.jwt --now 2026-10-01T00:00:00Z --format json | jq '{status, exit_code, proofs: [.proofs[] | {outcome, key_provenance}], findings: [.findings[] | {code, attribution}]}'

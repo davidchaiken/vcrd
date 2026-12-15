@@ -194,6 +194,8 @@ pub struct BlockedView {
 #[derive(Debug, Serialize)]
 pub struct ProofView {
     pub suite: &'static str,
+    /// Absent when the proof declares none.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub algorithm: Option<String>,
     pub outcome: &'static str,
     pub key_provenance: ProvenanceView,
@@ -599,15 +601,33 @@ fn finding(f: &Finding, size: Option<u64>) -> FindingView {
             Severity::Warning => "warning",
             Severity::Error => "error",
         },
-        detail: detail(&f.detail, size),
+        detail: omit_absent(detail(&f.detail, size)),
     }
 }
 
-/// One arm per variant, tagged by `type` (ARCHITECTURE §6). A `segment` of `null`
-/// means the input as a whole.
+/// A detail without the members that have no value: `detail` writes an absent `Option`
+/// as `null`, and the output omits it (DEVELOPMENT-PLAN.md, milestone 3, decided
+/// 2026-12-13). Every `null` in a detail is such an absence, never a credential's own
+/// `null`: no `FindingDetail` holds a value of the credential's.
+fn omit_absent(value: Value) -> Value {
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .filter(|(_, member)| !member.is_null())
+                .map(|(name, member)| (name, omit_absent(member)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(omit_absent).collect()),
+        other => other,
+    }
+}
+
+/// One arm per variant, tagged by `type` (ARCHITECTURE §6). An absent `segment` means
+/// the input as a whole.
 fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
     match detail {
-        // `read` is what core was given; `size` is the file's size, `null` when the
+        // `read` is what core was given; `size` is the file's size, absent when the
         // input is not a file, which means more than `limit`.
         FindingDetail::InputTooLarge { limit, found } => json!({
             "type": "input_too_large",
@@ -1283,8 +1303,8 @@ fn key_secret_path(proof: usize, key: usize, parameter: &str) -> String {
 }
 
 /// A proof's time and the clock it was compared with. `value` is the JSON number as
-/// written; `value_date_time` is the same instant in RFC 3339, `null` when it is outside
-/// the years -9999 to 9999.
+/// written; `value_date_time` is the same instant in RFC 3339, absent when it is
+/// outside the years -9999 to 9999.
 fn proof_time(
     kind: &str,
     claim: &str,

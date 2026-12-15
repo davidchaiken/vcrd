@@ -7,6 +7,9 @@
 
 pub mod generate;
 
+use std::fs;
+use std::path::PathBuf;
+
 use assert_cmd::Command;
 use serde_json::Value;
 
@@ -16,6 +19,34 @@ pub const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/ed25
 /// A negative fixture, by file name (vcrd-core/tests/fixtures.rs generates them).
 pub fn fixture(name: &str) -> String {
     format!("{}/../fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every committed credential, the example's and the fixtures', with the key set
+/// beside it when there is one (`X.jwks.json` beside `X.jwt`): every file under
+/// examples/ and fixtures/ but the READMEs and the key sets.
+pub fn committed_credentials() -> Vec<(String, Option<String>)> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let mut credentials = Vec::new();
+    for dir in ["examples", "fixtures"] {
+        let mut paths: Vec<PathBuf> = fs::read_dir(format!("{root}/{dir}"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                name != "README.md" && !name.ends_with(".jwks.json")
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            let key_set = path.with_extension("jwks.json");
+            let key_set = key_set
+                .exists()
+                .then(|| key_set.to_str().unwrap().to_owned());
+            credentials.push((path.to_str().unwrap().to_owned(), key_set));
+        }
+    }
+    assert!(!credentials.is_empty(), "no committed credentials");
+    credentials
 }
 
 /// Inside the example's validity period.

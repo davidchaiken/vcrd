@@ -44,7 +44,7 @@ repository; neither has a dated copy, so each is linked where it is published no
   anything else, and reads at most one byte past the limit.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `limit`: the limit, in bytes. `read`: how many bytes vcrd read. `size`: the
-  file's size, or `null` when the input is not a file.
+  file's size, absent when the input is not a file.
 - **Standard.** None: a structural limit ([REQUIREMENTS] §6, [ARCHITECTURE] §4).
 - **Remedy.** Check that the input is the credential alone. The limit cannot yet be set
   from the command line ([DEVELOPMENT-PLAN.md], milestone 3).
@@ -54,8 +54,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** A JSON document nests deeper than the depth limit, 32 levels. A scan finds
   this before any JSON is parsed.
 - **Attribution and severity.** `policy`, `error`.
-- **Detail.** `segment`: `header`, `payload` or `signature`, or `null` when the input as
-  a whole is the JSON document. `limit`: the limit. `found`: the depth the scan reached.
+- **Detail.** `segment`: `header`, `payload` or `signature`, absent when the input as a
+  whole is the JSON document. `limit`: the limit. `found`: the depth the scan reached.
 - **Standard.** None: a structural limit ([ARCHITECTURE] §4).
 - **Remedy.** As for `parse.input_too_large`.
 
@@ -157,7 +157,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** A decoded segment, or the input as a whole, is not valid JSON in UTF-8.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `segment`: `header`, `payload` or `signature`, or `null` for the input as a
+- **Detail.** `segment`: `header`, `payload` or `signature`, absent for the input as a
   whole. `line`, `column`: where the JSON parser stopped.
 - **Standard.** [RFC 7515] §5.2 step 3 for the header; [RFC 7519] §7.2 step 10 for the
   claims; [RFC 8259] for JSON.
@@ -180,8 +180,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   value, as [RFC 7515] §4 and [RFC 7519] §4 permit, reports each repeated name, and still
   verifies.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `segment`: `header` or `payload`, or `null` when the input as a whole is
-  the JSON document. `path`: where the name repeats. `count`: how many times it appears.
+- **Detail.** `segment`: `header` or `payload`, absent when the input as a whole is the
+  JSON document. `path`: where the name repeats. `count`: how many times it appears.
 - **Standard.** [RFC 7515] §4; [RFC 7519] §4.
 - **Remedy.** Software that keeps the first value instead reads a different credential
   from the same bytes. The issuer must reissue it with unique names.
@@ -273,7 +273,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** The first `@context` item is not `https://www.w3.org/ns/credentials/v2`.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `found`: that item when it is a string, otherwise `null`.
+- **Detail.** `found`: that item when it is a string, otherwise absent.
 - **Standard.** [VCDM 2.0] §4.3: `@context` MUST be an ordered set whose first item is
   that URL. A single value is read as a set of one.
 - **Remedy.** `https://www.w3.org/2018/credentials/v1` first means a [VCDM 1.1]
@@ -464,7 +464,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** The header's `typ` (Type) is absent, or not `vc+jwt`: `vp+jwt` for a
   presentation.
 - **Attribution and severity.** `input`, `warning`.
-- **Detail.** `found`: the value, or `null` when absent. `expected`: `vc+jwt` or `vp+jwt`.
+- **Detail.** `found`: the value, absent when the header has none. `expected`: `vc+jwt`
+  or `vp+jwt`.
   A `typ` that is not a string is `inspect.header_member_type` instead.
 - **Standard.** [VC-JOSE-COSE] §3.1.1: `typ` SHOULD be `vc+jwt`; §3.1.2: `vp+jwt` for a
   presentation. Compared as a media type, ignoring case, with `application/` implied
@@ -599,7 +600,7 @@ repository; neither has a dated copy, so each is linked where it is published no
   the issuer's keys.
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** `kid`: its value. `issuer`: the issuer identifier. `expected`: the key's
-  identifier when the DID method determines it, as `did:key` does, otherwise `null`.
+  identifier when the DID method determines it, as `did:key` does, otherwise absent.
 - **Standard.** [VC-JOSE-COSE] §4.1.1 requires `kid` when the issuer's key is a DID URL;
   vcrd reads that as requiring the issuer's key's DID URL, not another one
   ([DEVELOPMENT-PLAN.md], milestone 1, known input 4). [RFC 7515] §4.1.4 makes `kid` a
@@ -728,7 +729,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `info`. `text` and `plain` list it from
   verbosity level 2, and count it at level 1.
 - **Detail.** `declared`: the name in the header. `replacement`: the name that replaces
-  it for the key vcrd resolved, such as `Ed25519`, or `null` when no key was resolved.
+  it for the key vcrd resolved, such as `Ed25519`, absent when no key was resolved.
 - **Standard.** [RFC 9864] §2.2 and §4.1.2. Its §4.4 says new deployments SHOULD use the
   replacement, and it sets no rule for a verifier.
 - **Remedy.** None needed. An issuer can declare `replacement` instead; a verifier
@@ -742,9 +743,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   verifier that follows the key checks it with another.
 - **Attribution and severity.** `input`, `error`. Reported for the deciding proof key;
   another key's proof is `not_attempted` for the same reason.
-- **Detail.** `algorithm`: as the header names it. `key_type`: the key's `kty` and `crv`.
-  `expected`: each `kty` and `crv` the algorithm's definition names, whether or not vcrd
-  implements it.
+- **Detail.** `algorithm`: as the header names it. `key_type`: the key's `kty`, and `crv`
+  when the key type has one. `expected`: each `kty` and `crv` the algorithm's definition
+  names, whether or not vcrd implements it.
 - **Standard.** [RFC 7518] §3.2 binds HS256 to HS512 to an `oct` key, §3.3 and §3.5
   RS256 to RS512 and PS256 to PS512 to an RSA key, §3.4 each ECDSA algorithm to one
   curve, and §6 defines the key types;
@@ -840,7 +841,7 @@ repository; neither has a dated copy, so each is linked where it is published no
   expired, whatever the credential's own validity period says.
 - **Attribution and severity.** `input`, `error`.
 - **Detail.** `claim`: `exp`. `value`: the number as written. `value_date_time`: the same
-  instant as an [RFC 3339] date-time, or `null` outside the years -9999 to 9999. `now`: the
+  instant as an [RFC 3339] date-time, absent outside the years -9999 to 9999. `now`: the
   clock. `skew_seconds`: the skew allowed.
 - **Standard.** [RFC 7519] §4.1.4; [VC-JOSE-COSE] §3.1.3.
 - **Remedy.** `--now` checks the signature as of another time, and `--clock-skew` allows
@@ -939,7 +940,7 @@ repository; neither has a dated copy, so each is linked where it is published no
   decide because the caller's own key overrides it (`--allow-key-override`), since a
   refusal of a key that does not decide leaves the outcome as the rules have it.
 - **Detail.** `codec`: the multicodec code, in hexadecimal. `name`: its name in the
-  [multicodec table], when vcrd knows it, otherwise `null`.
+  [multicodec table], when vcrd knows it, otherwise absent.
 - **Standard.** None: the key types vcrd implements ([ARCHITECTURE] §8).
 - **Remedy.** Use a verifier that implements `name`. vcrd decodes `ed25519-pub`,
   `p256-pub`, `p384-pub` and `p521-pub` ([ARCHITECTURE] §8). `key_provenance` lists the
@@ -1203,10 +1204,10 @@ repository; neither has a dated copy, so each is linked where it is published no
   HMAC proof is then the shortest spelling, its length the one HS256, HS384 and HS512's
   minimum checks.
 - **Attribution and severity.** `policy`, `warning`.
-- **Detail.** `thumbprint`: the key's RFC 7638 thumbprint; `null` for an `oct` key, whose
+- **Detail.** `thumbprint`: the key's RFC 7638 thumbprint; absent for an `oct` key, whose
   thumbprint would be a hash of the secret. `members`: each member holding it, by `index`
   and `kid`. `algorithms`: for `oct` members, the HMAC algorithms under which they hold
-  one key, such as `["HS384", "HS512"]`; `null` for a public key, one key under every
+  one key, such as `["HS384", "HS512"]`; absent for a public key, one key under every
   algorithm. Members that hold one key under some algorithms and another set under
   others are named once for each set.
 - **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. [RFC 2104] §2: a key no longer
@@ -1248,7 +1249,7 @@ repository; neither has a dated copy, so each is linked where it is published no
   `verify.algorithm_unsupported` or `verify.algorithm_not_allowed`: then no member's proof
   was made, and that finding says why; the refused key still stands in.
 - **Attribution and severity.** `policy`, `error`.
-- **Detail.** `kid`: the header's `kid`, resolved; `null` when the header has none.
+- **Detail.** `kid`: the header's `kid`, resolved; absent when the header has none.
 - **Standard.** [RFC 8725] §3.8: a key set bound to no issuer identifier binds its keys
   to no issuer, so vcrd uses only a key that verifies and that the set allows. The
   decision of 2026-11-24 ([DEVELOPMENT-PLAN.md], milestone 2).
