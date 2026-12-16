@@ -696,7 +696,7 @@ prototype's name where it differs:
 | `exit_code` | the process exit code, so that stdout alone carries it |
 | `reveals` | every path shown in cleartext or hashed (§7), with the key it is relative to (`credential.claims` or `format.header`); the prototype had a boolean, `unsafe_cleartext` |
 | `warnings` | each warning vcrd also writes to stderr, such as `--unsafe`'s, as a code and message; `[]` when there are none |
-| `input` | byte length, nesting depth of the decoded payload, detected format |
+| `input` | its origin, as the access mode gives it (`source`, and `path` for a file), byte length, nesting depth of the decoded payload, detected format |
 | `phases` | per phase: outcome, what blocked it if not reached, and each kind of finding once, by code |
 | `proofs` | per proof: suite, declared algorithm, outcome, key provenance, and the proof's validity against its own times — present for failed verification too |
 | `findings` | code, phase, attribution, severity, and typed detail |
@@ -708,20 +708,22 @@ prototype's name where it differs:
 | Key | Content |
 |---|---|
 | `error` | a caller error: code and message |
+| `key_set` | the caller's key set, when verify read one: its path, byte length, member count, and the checks it was read under; once for the run, so never in a contained result |
 | `format` | format identifier, profile, and the securing mechanism's header, one entry per value as for the claims |
 | `credential` | the `Document` fields for this object — a credential or a presentation, per its `kind` — with claims rendered per §7 |
 
-Whether inapplicable keys are omitted, as in the prototype, or emitted as `null` is open
-(§10 [Q2]). [docs/output.md](docs/output.md) explains the keys and values for readers of the
-output, starting with `status` and `phases`.
+A key with no value is omitted, whether it does not apply or applies and has none, in the
+envelope and in a finding's `detail` alike; the one `null` is a credential's own JSON
+`null`, shown as a value (§10 [Q2]). [docs/output.md](docs/output.md) explains the keys
+and values for readers of the output, starting with `status` and `phases`.
 
 ### Mapping
 
 `vcrd-cli` owns one serializable type per schema object, filled from core's types by an
 explicit function; `FindingDetail` maps to JSON by one match arm per variant, tagged by a
-`type` field. Renaming a field in core therefore breaks the mapping's compilation instead
-of silently changing the schema. In the prototype this was 390 lines in one file, and
-mechanical (finding 2).
+`type` field, and one pass then drops the members that have no value. Renaming a field in
+core therefore breaks the mapping's compilation instead of silently changing the schema.
+In the prototype this was 390 lines in one file, and mechanical (finding 2).
 
 All three renderers — `json`, `text` (tables), and `plain` — consume this same view, so no
 format can bypass redaction or show data another lacks. JSON prints all of it; `text` and
@@ -1352,8 +1354,14 @@ change.
 
 - **[Q1] The format and suite boundary for Data Integrity** — what `ProofInput` carries for
   a suite that computes its own signed bytes (§5; finding 4).
-- **[Q2] Absent keys in the JSON envelope** — omitted, or emitted as `null` (§6;
-  finding 2).
+- ~~**[Q2] Absent keys in the JSON envelope** — omitted, or emitted as `null` (§6;
+  finding 2).~~ Resolved in milestone 3, slice 1: omitted, whether the key does not apply
+  or applies and has no value, in the envelope and in a finding's `detail` alike. The one
+  `null` is a credential's own JSON `null`, shown as a value; a masked value has no
+  `value` key, so that the two cannot be confused. A consumer that wants one shape per
+  object selects keys by name, as jq's `{a, b}` does. `vcrd-cli/tests/nulls.rs` checks
+  the rule over every committed credential and the caller errors (DEVELOPMENT-PLAN.md,
+  milestone 3, decided 2026-12-13, revised 2026-12-14).
 - **[Q3] Withheld claims** — how the `Document` represents a claim that exists but was not
   disclosed (§3).
 - ~~**[Q4] RSA maximum key size** — the crate rejects moduli over 4096 bits by default;
