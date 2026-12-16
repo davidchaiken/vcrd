@@ -1325,7 +1325,10 @@ and the guide's sentences on which lldb matters change with it. The maintainer r
 debugger and container command.
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
-`text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
+`text` and `plain` at levels 1–3 just after the status. The exception is a usage error:
+vcrd could not parse the command line, so it does not know which argument, if any, names
+the input, and `input` is `{"bytes": 0}`, with no Input line (slice 1, accepted
+2026-12-15). With it, the key set's (decided
 2026-11-25): a top-level `key_set` beside `input` when verify reads one, with `path` as
 given on the command line, never made absolute, `bytes`, `members` and `checks`, shown
 where `input`'s source is. vcrd-core's `Report` carries both, each with a label the access
