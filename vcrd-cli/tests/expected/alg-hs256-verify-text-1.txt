@@ -1,0 +1,47 @@
+ Status                passed
+ Input                 fixtures/alg-hs256.jwt
+ Key set               fixtures/alg-hs256.jwks.json: 1 member, strict checks
+ Kind                  credential
+ Issuer                https://issuer.example
+ Types                 VerifiableCredential, ExampleDegreeCredential
+ Credential validity   current, 2026-01-01T00:00:00Z to 2031-01-01T00:00:00Z
+
+Phases
+ Phase   | Outcome | Findings                                               | Blocked by
+---------+---------+--------------------------------------------------------+------------
+ inspect | passed  | inspect.kid_without_thumbprint                         |
+ verify  | passed  | verify.issuer_key_not_obtained, verify.symmetric_proof |
+
+Proof
+ Suite                jws
+ Algorithm            HS256
+ Outcome              correct
+ Validity             unbounded
+ Deciding proof key   caller-supplied key, from key set member 0 (kid https://issuer.example/keys/hs256)
+
+Claims
+ Path                          | Type   | Value    | Visibility
+-------------------------------+--------+----------+------------
+ credentialSubject.degree.name | string | (masked) | masked
+ credentialSubject.degree.type | string | (masked) | masked
+ credentialSubject.id          | string | (masked) | masked
+ id                            | string | (masked) | masked
+
+Findings
+ Code                           | Attribution | Severity | Detail
+--------------------------------+-------------+----------+--------------------------------------------------------------------
+ inspect.kid_without_thumbprint | input       | warning  | kid: https://issuer.example/keys/hs256
+ verify.issuer_key_not_obtained | vcrd        | warning  | issuer: https://issuer.example
+                                |             |          | method: https
+                                |             |          | reason: method_unsupported
+ verify.symmetric_proof         | input       | warning  | algorithm: HS256
+                                |             |          | key.kinds: caller_supplied
+                                |             |          | key.members: {"index":0,"kid":"https://issuer.example/keys/hs256"}
+
+Not evaluated
+ Check                | Reason
+----------------------+-----------------
+ issuer_accreditation | not_implemented
+ context_resolution   | not_implemented
+
+ Described in   docs/findings.md, section "Checks not evaluated"

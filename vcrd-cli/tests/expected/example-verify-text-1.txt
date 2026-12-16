@@ -1,4 +1,5 @@
  Status                passed
+ Input                 examples/ed25519.jwt
  Kind                  credential
  Issuer                did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
  Types                 VerifiableCredential, ExampleDegreeCredential

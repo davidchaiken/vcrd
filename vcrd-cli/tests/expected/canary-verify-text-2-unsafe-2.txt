@@ -1,4 +1,5 @@
  Status                inspect_failed
+ Input                 fixtures/canary.jwt
  Exit code             3
  Bytes                 1054
  Depth                 3

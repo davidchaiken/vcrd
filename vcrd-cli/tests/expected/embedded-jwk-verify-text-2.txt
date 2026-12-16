@@ -1,4 +1,5 @@
  Status                verify_failed
+ Input                 fixtures/embedded-jwk.jwt
  Exit code             4
  Bytes                 1036
  Depth                 3

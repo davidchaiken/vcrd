@@ -68,6 +68,7 @@ pub(crate) fn run(bytes: &[u8], ctx: &Context, registry: &Registry, last: Phase)
         }
     };
     let input = InputSummary {
+        origin: ctx.input_origin().cloned(),
         bytes: bytes.len(),
         depth: parse.output().and_then(|p| p.depth),
         format: format.map(|f| f.id()),
@@ -113,8 +114,16 @@ pub(crate) fn run(bytes: &[u8], ctx: &Context, registry: &Registry, last: Phase)
     if let Some(inspected) = inspect.output() {
         not_evaluated.extend_from_slice(&inspected.not_evaluated);
     }
+    // Only verify consults the key set (DEVELOPMENT-PLAN.md, milestone 2, decided
+    // 2026-11-24), so only verify reports it.
+    let key_set = if last >= Phase::Verify {
+        ctx.key_set().map(|set| set.summary())
+    } else {
+        None
+    };
     Report {
         input,
+        key_set,
         parse,
         inspect,
         verify,

@@ -22,6 +22,24 @@ The names in `plain` are the JSON keys and paths the values come from. A value i
 reorders bidirectional text is printed as an escape such as `\u{001b}`, so that a
 credential's content cannot act on the terminal or disguise what surrounds it.
 
+In JSON, a key with no value is absent, whether it does not apply, as `key_set` does not
+without `--key-set`, or applies and has none, as a proof's `algorithm` when the input
+declares none. The same holds in a finding's `detail`. The one `null` is a credential's
+own JSON `null`, shown as a value (below). Each table here says in its Present column
+when a key appears, and [findings.md](findings.md) says when each member of a finding's
+`detail` is absent. jq's `{a, b}` selects keys by name and gives `null` for one that is
+absent, so a script that wants the same keys in every object gets them that way; `has`
+tells the two apart:
+
+```bash
+vcrd verify --format json < examples/ed25519.jwt | jq -c '{input, key_set}, has("key_set")'
+```
+
+```json
+{"input":{"source":"stdin","bytes":921,"depth":3,"format":"vc-jose"},"key_set":null}
+false
+```
+
 ## Verbosity
 
 `--verbosity` (0 to 3, default 1) chooses how much `text` and `plain` show. JSON is
@@ -30,8 +48,8 @@ complete at levels 1 to 3.
 | Level | `text` and `plain` show |
 |---|---|
 | 0 | nothing, in any format, on either stream: the exit code is the whole answer. `--unsafe` has no effect, since nothing is shown. |
-| 1 | the status; the credential's kind, issuer, types, and validity with its bounds; inspect's outcome, kinds of finding and what blocked it; when verify was requested, the same for verify, and each proof's suite, algorithm, outcome and own validity, and each of its keys (`key_provenance`): the kinds of key it is and where each came from, its proof's result, and why it is refused; the claims, masked; every error and warning, and how many `info` findings were left out; and the checks not evaluated |
-| 2 | everything except the credential's metadata. Level 1, plus: the exit code; the input's size and depth; the format and profile; the parse phase; each key's thumbprint and JWK; the header; and the `info` findings |
+| 1 | the status; the input; when verify read a key set, its path, members and checks; the credential's kind, issuer, types, and validity with its bounds; inspect's outcome, kinds of finding and what blocked it; when verify was requested, the same for verify, and each proof's suite, algorithm, outcome and own validity, and each of its keys (`key_provenance`): the kinds of key it is and where each came from, its proof's result, and why it is refused; the claims, masked; every error and warning, and how many `info` findings were left out; and the checks not evaluated |
+| 2 | everything except the credential's metadata. Level 1, plus: the exit code; the input's size and depth; the key set's size; the format and profile; the parse phase; each key's thumbprint and JWK; the header; and the `info` findings |
 | 3 | everything: level 2, plus the credential's metadata |
 
 An `info` finding never fails a phase, and one appears on most credentials in use today:
@@ -46,6 +64,8 @@ phrase is made of, one per line, as JSON names them:
 
 | `text` | Example | `plain` |
 |---|---|---|
+| Input | `fixtures/alg-hs256.jwt`, or `standard input` | `input.source`, `input.path` |
+| Key set | `fixtures/alg-hs256.jwks.json: 1 member, strict checks`; from level 2, `159 bytes, ` before the members | `key_set.path`, `key_set.members`, `key_set.checks`, and from level 2 `key_set.bytes` |
 | Credential validity | `current, 2026-01-01T00:00:00Z to 2031-01-01T00:00:00Z` | `credential.validity`, `valid_from`, `valid_until` |
 | Deciding proof key | `issuer key, from did:key`, or `none` when verify ran and no key decides | `key_provenance.deciding`, and that key's `kinds`, `method`, `location`, `proof` and `refused` |
 | Other key | `embedded key, at header.jwk; proof correct` | `key_provenance.keys[n].kinds`, `method`, `location`, `proof` and `refused` |
@@ -132,6 +152,52 @@ the `--unsafe` level, it is the result's.
 attributed to vcrd (something vcrd does not support), otherwise 5 when any is attributed
 to the caller's policy (such as a size limit), and otherwise the code of the earliest
 failed phase. `status` alone cannot say "expired but correctly signed"; `phases` can.
+
+## `input`
+
+The credential vcrd was given:
+
+| Key | Present | Value |
+|---|---|---|
+| `source` | unless the command line was not understood | `file`, or `stdin` for standard input |
+| `path` | when `source` is `file` | the file's path as given on the command line, never made absolute |
+| `bytes` | always | how many bytes vcrd read: `0` after a caller error, and one more than the size limit for an input over it |
+| `depth` | when parse measured it | the nesting depth of the decoded payload |
+| `format` | when parse detected it | the format, such as `vc-jose` |
+
+A caller error still names the input the command line gave, so that a script running
+vcrd over many files can tell which one failed; a command line vcrd did not understand
+names none, and `input` is then `{"bytes": 0}`:
+
+```bash
+vcrd verify no-such-credential.jwt --format json 2>/dev/null | jq -c '{status, input}'
+```
+
+```json
+{"status":"caller_error","input":{"source":"file","path":"no-such-credential.jwt","bytes":0}}
+```
+
+## `key_set`
+
+The caller's key set, `--key-set`, once for the run, beside `input`. It is present when
+verify read one; it is absent for `vcrd inspect`, which ignores the key set, and after a
+caller error, such as a key set that cannot be read or that `--key-set-checks strict`
+rejects.
+
+| Key | Present | Value |
+|---|---|---|
+| `path` | always | the file's path as given on the command line, never made absolute |
+| `bytes` | always | the file's size in bytes |
+| `members` | always | how many JWKs its `keys` holds, those the set ignores or sets aside as weak included; a member's `index` elsewhere in the result is its position among them |
+| `checks` | always | `strict` or `lenient`, as `--key-set-checks` chose |
+
+```bash
+vcrd verify fixtures/alg-hs256.jwt --key-set fixtures/alg-hs256.jwks.json --format json | jq -c '.key_set'
+```
+
+```json
+{"path":"fixtures/alg-hs256.jwks.json","bytes":159,"members":1,"checks":"strict"}
+```
 
 ## `phases`
 
@@ -266,7 +332,7 @@ One object for each proof the input carries, whether or not verify ran:
 | Key | Present | Value |
 |---|---|---|
 | `suite` | always | the proof suite, such as `jws` |
-| `algorithm` | always | the algorithm the input declares, which vcrd checks and never obeys; `null` when there is none |
+| `algorithm` | when the input declares one | the algorithm the input declares, which vcrd checks and never obeys |
 | `outcome` | always | the proof's result with the deciding proof key: `correct`, `incorrect`, or `not_attempted` (no key could decide, or the algorithm or the signature ruled out every proof; the findings say which) |
 | `key_provenance` | always | each key and which decides (above); `keys` is empty when verify did not run |
 | `validity` | when verify ran | where the clock falls relative to the proof's own times: `current`, `expired`, `not_yet_valid`, `unbounded` (no times) or `unknown` (a time that is not a number). For a JWT these are `nbf` and `exp`, the times of the signature, separate from the credential's own validity period in `credential.validity` |
@@ -556,7 +622,7 @@ vcrd verify fixtures/exp-past.jwt --now 2026-10-01T00:00:00Z --format json | jq 
 ```
 
 `value` is `exp` as written, in seconds since 1970-01-01T00:00:00Z; `value_date_time` is
-the same instant, `null` if it is outside the years -9999 to 9999.
+the same instant, absent if it is outside the years -9999 to 9999.
 
 A credential with no `issuer` that carries its signer's key in the header's `jwk`. With no
 issuer key, vcrd refuses the embedded key, `refused: embedded_key_alone`, so no key
@@ -564,8 +630,8 @@ decides: there is no `deciding`, `outcome` is `not_attempted`, and verify fails,
 attributed to the caller's policy. `proof: correct` says the signature holds for the
 refused key: the credential was signed by whoever holds that key, which is all a key the
 credential asserts about itself can show. `verify.non_deciding_key_proof_correct` says the
-same as a finding. With no deciding proof key, the `info` finding for `EdDSA` has
-`replacement: null`.
+same as a finding. With no deciding proof key, the `info` finding for `EdDSA` has no
+`replacement`.
 
 ```bash
 vcrd verify fixtures/embedded-jwk-only.jwt --now 2026-10-01T00:00:00Z --format json | jq '{status, exit_code, proofs: [.proofs[] | {outcome, key_provenance}], findings: [.findings[] | {code, attribution}]}'

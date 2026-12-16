@@ -408,6 +408,7 @@ fn warnings(envelope: &Envelope) -> Option<Section> {
 fn summary(envelope: &Envelope, full: bool) -> Vec<Field> {
     let result = &envelope.result;
     let mut fields = vec![field("status", "Status", envelope.status)];
+    origins(result, full, &mut fields);
     if let Some(error) = &envelope.error {
         fields.push(field("error.code", "Error", error.code));
         // On one line: clap's messages span several, which stderr shows as written.
@@ -469,6 +470,49 @@ fn summary(envelope: &Envelope, full: bool) -> Vec<Field> {
         }
     }
     fields
+}
+
+/// Where the input and the key set came from, just after the status (DEVELOPMENT-PLAN.md,
+/// milestone 3, decided 2026-12-13): in `text` a phrase each, such as
+/// `keys.jwks.json: 1 member, strict checks`, and in `plain` the values the phrases are
+/// made of. The key set's size from level 2, as the input's is.
+fn origins(result: &ResultView, full: bool, fields: &mut Vec<Field>) {
+    let input = &result.input;
+    if let Some(source) = &input.source {
+        let place = match (&input.path, source.as_str()) {
+            (Some(path), _) => path.clone(),
+            (None, "stdin") => "standard input".to_owned(),
+            (None, other) => other.to_owned(),
+        };
+        fields.push(field("input", "Input", place).text_only());
+        fields.push(field("input.source", "Source", source.clone()).plain_only());
+        if let Some(path) = &input.path {
+            fields.push(field("input.path", "Path", path.clone()).plain_only());
+        }
+    }
+    if let Some(key_set) = &result.key_set {
+        let mut parts = Vec::new();
+        if full {
+            parts.push(format!("{} bytes", key_set.bytes));
+        }
+        let s = if key_set.members == 1 { "" } else { "s" };
+        parts.push(format!("{} member{s}", key_set.members));
+        parts.push(format!("{} checks", key_set.checks));
+        let parts = parts.join(", ");
+        let phrase = match &key_set.path {
+            Some(path) => format!("{path}: {parts}"),
+            None => parts,
+        };
+        fields.push(field("key_set", "Key set", phrase).text_only());
+        if let Some(path) = &key_set.path {
+            fields.push(field("key_set.path", "Path", path.clone()).plain_only());
+        }
+        if full {
+            fields.push(field("key_set.bytes", "Bytes", key_set.bytes.to_string()).plain_only());
+        }
+        fields.push(field("key_set.members", "Members", key_set.members.to_string()).plain_only());
+        fields.push(field("key_set.checks", "Checks", key_set.checks).plain_only());
+    }
 }
 
 /// A validity and the bounds it was judged by, such as `current, 2026-01-01T00:00:00Z

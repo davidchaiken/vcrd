@@ -16,7 +16,7 @@ use crate::json::{self, Json};
 use crate::keys::{HMAC_ALGORITHMS, Jwk, PRIVATE_MEMBERS, PublicKey, SymmetricKey, Unusable};
 use crate::redact::ClaimValue;
 use crate::registry::KeyType;
-use crate::report::Phase;
+use crate::report::{Origin, Phase};
 
 /// A JWK Set the caller supplies (RFC 7517 §5): the members vcrd keeps, and those RFC
 /// 7517 §5 says to ignore. A set, unordered: `index` only names a member, by its position
@@ -28,6 +28,25 @@ pub struct KeySet {
     /// The members holding weak keys, which are not used.
     pub(crate) weak: Vec<WeakMember>,
     pub(crate) checks: KeySetChecks,
+    /// Where the set came from, when the access mode says.
+    origin: Option<Origin>,
+    /// The length of what was read, in bytes.
+    bytes: usize,
+    /// The JWKs in `keys`, each kept, ignored or set aside as weak.
+    jwks: usize,
+}
+
+/// What the result says of the caller's key set (DEVELOPMENT-PLAN.md, milestone 3,
+/// decided 2026-12-13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeySetSummary {
+    /// Where the set came from, when the access mode says.
+    pub origin: Option<Origin>,
+    /// The length of what was read, in bytes.
+    pub bytes: usize,
+    /// The JWKs in its `keys`, those ignored or set aside as weak included.
+    pub members: usize,
+    pub checks: KeySetChecks,
 }
 
 /// How the caller's key set is checked, `--key-set-checks` (DEVELOPMENT-PLAN.md, milestone
@@ -202,6 +221,8 @@ impl KeySet {
         };
         let mut set = KeySet {
             checks,
+            bytes: bytes.len(),
+            jwks: items.len(),
             ..KeySet::default()
         };
         for (index, item) in items.iter().enumerate() {
@@ -224,6 +245,22 @@ impl KeySet {
             }
         }
         Ok(set)
+    }
+
+    /// The set with its origin, which the access mode supplies and the result reports.
+    pub fn with_origin(mut self, origin: Origin) -> KeySet {
+        self.origin = Some(origin);
+        self
+    }
+
+    /// What the result says of the set.
+    pub fn summary(&self) -> KeySetSummary {
+        KeySetSummary {
+            origin: self.origin.clone(),
+            bytes: self.bytes,
+            members: self.jwks,
+            checks: self.checks,
+        }
     }
 
     /// The problems found in the set itself, by the position of each one's first member:
@@ -660,6 +697,8 @@ fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, Ig
 impl fmt::Debug for KeySet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeySet")
+            .field("origin", &self.origin)
+            .field("bytes", &self.bytes)
             .field("members", &self.members.len())
             .field("ignored", &self.ignored)
             .field("weak", &self.weak)

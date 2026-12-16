@@ -232,7 +232,10 @@ pub fn inspect(bytes: &[u8], ctx: &Context, registry: &Registry) -> Report;
 pub fn verify(bytes: &[u8], ctx: &Context, registry: &Registry) -> Report;
 
 pub struct Report {
-    pub input: InputSummary,
+    pub input: InputSummary,          // with the input's origin, as the access mode says
+    /// The caller's key set, with its origin, under verify; once per run, so `None` in
+    /// a contained result.
+    pub key_set: Option<KeySetSummary>,
     pub parse: PhaseOutcome<ParseOutput>,
     pub inspect: PhaseOutcome<InspectOutput>,
     pub verify: PhaseOutcome<VerifyOutput>,
@@ -378,10 +381,12 @@ disclosure, which is neither present nor absent (§10 [Q3]).
 One structure carries everything REQUIREMENTS §6 requires to be injected rather than read
 from ambient state: the clock, the clock-skew tolerance, the algorithm policy, the key
 store, the embedded-key opt-in, the limits, the expected challenge and domain, and the
-redaction designations. It is built with a builder that takes the clock positionally,
-because the clock has no default. Nine items were comfortable in the prototype, and one
-structure is still the right shape as designations and future resolvers are added
-("Answered as a side effect" in the findings).
+redaction designations. It also carries the input's origin, which no phase consults: the
+access mode supplies it, and core passes it to the result, as it does the key set's
+(DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13). It is built with a builder that
+takes the clock positionally, because the clock has no default. Nine items were
+comfortable in the prototype, and one structure is still the right shape as designations
+and future resolvers are added ("Answered as a side effect" in the findings).
 
 ### Typed data, not raw JSON values
 
@@ -554,6 +559,7 @@ cap bounded nothing; it also reported the depth of the *encoded* token, which is
 | key store, embedded-key opt-in | key resolution |
 | expected challenge and domain | verification of presentations (not yet designed) |
 | redaction designations | claim rendering (§7) |
+| the input's origin, and the key set's | no phase: passed to the `Report` as given |
 
 Key resolution belongs to neither trait. The format supplies hints and the suite receives
 a resolved key; a format that resolved keys would be deciding what to trust (finding 4).
@@ -690,7 +696,7 @@ prototype's name where it differs:
 | `exit_code` | the process exit code, so that stdout alone carries it |
 | `reveals` | every path shown in cleartext or hashed (§7), with the key it is relative to (`credential.claims` or `format.header`); the prototype had a boolean, `unsafe_cleartext` |
 | `warnings` | each warning vcrd also writes to stderr, such as `--unsafe`'s, as a code and message; `[]` when there are none |
-| `input` | byte length, nesting depth of the decoded payload, detected format |
+| `input` | its origin, as the access mode gives it (`source`, and `path` for a file), byte length, nesting depth of the decoded payload, detected format |
 | `phases` | per phase: outcome, what blocked it if not reached, and each kind of finding once, by code |
 | `proofs` | per proof: suite, declared algorithm, outcome, key provenance, and the proof's validity against its own times — present for failed verification too |
 | `findings` | code, phase, attribution, severity, and typed detail |
@@ -702,20 +708,22 @@ prototype's name where it differs:
 | Key | Content |
 |---|---|
 | `error` | a caller error: code and message |
+| `key_set` | the caller's key set, when verify read one: its path, byte length, member count, and the checks it was read under; once for the run, so never in a contained result |
 | `format` | format identifier, profile, and the securing mechanism's header, one entry per value as for the claims |
 | `credential` | the `Document` fields for this object — a credential or a presentation, per its `kind` — with claims rendered per §7 |
 
-Whether inapplicable keys are omitted, as in the prototype, or emitted as `null` is open
-(§10 [Q2]). [docs/output.md](docs/output.md) explains the keys and values for readers of the
-output, starting with `status` and `phases`.
+A key with no value is omitted, whether it does not apply or applies and has none, in the
+envelope and in a finding's `detail` alike; the one `null` is a credential's own JSON
+`null`, shown as a value (§10 [Q2]). [docs/output.md](docs/output.md) explains the keys
+and values for readers of the output, starting with `status` and `phases`.
 
 ### Mapping
 
 `vcrd-cli` owns one serializable type per schema object, filled from core's types by an
 explicit function; `FindingDetail` maps to JSON by one match arm per variant, tagged by a
-`type` field. Renaming a field in core therefore breaks the mapping's compilation instead
-of silently changing the schema. In the prototype this was 390 lines in one file, and
-mechanical (finding 2).
+`type` field, and one pass then drops the members that have no value. Renaming a field in
+core therefore breaks the mapping's compilation instead of silently changing the schema.
+In the prototype this was 390 lines in one file, and mechanical (finding 2).
 
 All three renderers — `json`, `text` (tables), and `plain` — consume this same view, so no
 format can bypass redaction or show data another lacks. JSON prints all of it; `text` and
@@ -1346,8 +1354,14 @@ change.
 
 - **[Q1] The format and suite boundary for Data Integrity** — what `ProofInput` carries for
   a suite that computes its own signed bytes (§5; finding 4).
-- **[Q2] Absent keys in the JSON envelope** — omitted, or emitted as `null` (§6;
-  finding 2).
+- ~~**[Q2] Absent keys in the JSON envelope** — omitted, or emitted as `null` (§6;
+  finding 2).~~ Resolved in milestone 3, slice 1: omitted, whether the key does not apply
+  or applies and has no value, in the envelope and in a finding's `detail` alike. The one
+  `null` is a credential's own JSON `null`, shown as a value; a masked value has no
+  `value` key, so that the two cannot be confused. A consumer that wants one shape per
+  object selects keys by name, as jq's `{a, b}` does. `vcrd-cli/tests/nulls.rs` checks
+  the rule over every committed credential and the caller errors (DEVELOPMENT-PLAN.md,
+  milestone 3, decided 2026-12-13, revised 2026-12-14).
 - **[Q3] Withheld claims** — how the `Document` represents a claim that exists but was not
   disclosed (§3).
 - ~~**[Q4] RSA maximum key size** — the crate rejects moduli over 4096 bits by default;

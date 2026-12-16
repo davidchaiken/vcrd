@@ -1,4 +1,5 @@
  Status                inspect_failed
+ Input                 fixtures/issuer-missing.jwt
  Kind                  credential
  Types                 VerifiableCredential, ExampleDegreeCredential
  Credential validity   current, 2026-01-01T00:00:00Z to 2031-01-01T00:00:00Z

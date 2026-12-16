@@ -65,7 +65,7 @@ fn jws_json_serialization_exits_6() {
 }
 
 /// Standard input over the limit: vcrd stops reading one byte past it, and says only
-/// that the input is larger.
+/// that the input is larger, with no `size`.
 #[test]
 fn oversized_standard_input_exits_5() {
     let bytes = vec![b'A'; 2 * SIZE_LIMIT as usize];
@@ -73,7 +73,7 @@ fn oversized_standard_input_exits_5() {
     assert_eq!(out["input"]["bytes"], SIZE_LIMIT + 1);
     assert_eq!(
         out["findings"][0]["detail"],
-        json!({"type": "input_too_large", "limit": SIZE_LIMIT, "read": SIZE_LIMIT + 1, "size": null})
+        json!({"type": "input_too_large", "limit": SIZE_LIMIT, "read": SIZE_LIMIT + 1})
     );
     assert_eq!(out["findings"][0]["attribution"], "policy");
 }

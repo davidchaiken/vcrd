@@ -35,7 +35,7 @@ refer to ARCHITECTURE §10. Milestone sizes are unequal: milestones 1 and 5 are 
 | 0 Skeleton | buildable workspace, CI, repository hardening | [P3] [P4] |
 | 1 Thin slice | `vcrd inspect`/`verify` on a VC-JOSE-COSE credential, Ed25519, `did:key` | [S3] [S4] [S5] [S6] [S7] [G1] |
 | 2 Keys and algorithms | RFC 7518's signature algorithms, caller keys, embedded-key precedence, allowlist, full provenance, Linux debugging | [S1] [S2] [C1] [C2] [C3] [Q4] [G2] |
-| 3 CLI contract | config file, env, designations, `formats`/`suites`, man pages, fuzz, coverage, limits corpus, a VCDM 2.0 §7.1 result | [Q2] [Q7] [T2] [T5] [T6] |
+| 3 CLI contract | config file, env, designations, `formats`/`suites`, man pages, fuzz, coverage, limits corpus, a VCDM 2.0 §7.1 result; Rust 1.101, from milestone 2 | [Q2] [Q7] [Q8] [T2] [T5] [T6] |
 | 4 Presentations | `vp+jwt` with enveloped credentials, challenge/domain; JWS JSON serialization | [F1] |
 | 5 Data Integrity | `eddsa-rdfc-2022`, `eddsa-jcs-2022`, pinned contexts, canonicalization budget, VCDM 1.1's JWT encoding | [Q1] [T1] [F2] |
 | 6 Release 0.1.0 | community files, semver-checks, differential harness, distribution | [P1] [P2] [P5] [P6] [T4] [T7] [D1] [D2] |
@@ -456,7 +456,8 @@ which lldb matters change with it.
 - *[G2].* In an Ubuntu container, from a committed `Dockerfile` with the image pinned by
   digest, by command line with `rust-lldb`, not in VS Code; after slice 3.
 - *Rust 1.101.* If milestone 2 is otherwise done before 1.101 is stable, the task moves to
-  milestone 3.
+  milestone 3. Moved on 2026-12-12, when slice 9 merged (PR #30) with 1.101 due on
+  2026-12-24: milestone 3's scope has it, and slice 10 is not built in this milestone.
 - *Slices*, one pull request each: (1) the rules in one function; (2) each key and its
   proof in the result; (3) caller-supplied keys and the two opt-ins, with Ed25519; (4)
   [G2]; (5) the allowlist; (6) ECDSA, with [C1] and [C2]; (7) RSA, with [S1] and [Q4]; (8)
@@ -1311,6 +1312,17 @@ hash construction chosen and labeled provisional (REQUIREMENTS §16 item 18 stay
 `vcrd formats` and `vcrd suites`. Man pages and completions from `clap`. [Q2] decided.
 `--algorithms` gains its configuration-file default, as REQUIREMENTS §10 asks (noted
 2026-11-28, milestone 2's slice 5).
+*Rust 1.101* (moved from milestone 2 on 2026-12-12, its slice 10): when 1.101 is stable,
+scheduled for 2026-12-24, the toolchain pin moved to it and the debugging guide run again
+on macOS, as milestone 2's scope and its "Decided 2026-11-25, before slice 4" describe:
+the Step Outs of `keys::resolve`, `runner::embedded_proof`, `keys::add_members` and
+`keys::choose_caller_key` with CodeLLDB's Variables view open, which at 1.99.1 made its
+memory grow without bound, before rust-lang/rust#165113; and whether a stock lldb still
+shows slice 4's enums as a variant they do not hold. If one does, research the problem
+upstream before considering a report of vcrd's own; if none does, the image takes its
+lldb from Ubuntu's archive again, CodeLLDB's package leaves `docker/debugging/Dockerfile`,
+and the guide's sentences on which lldb matters change with it. The maintainer runs every
+debugger and container command.
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
 `text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
@@ -1350,6 +1362,79 @@ linear, with maps keyed by `kid` and key type, by key, and by member, or to cap 
 of members; either way, give the performance tripwire a key set at the limit, as the
 timing test makes them.
 
+**Decided 2026-12-12**, before implementation:
+
+- *Key sets and the configuration file.* The file holds no keys. It names key sets by
+  path, each a JWK Set in a file of its own that `--key-set` also reads. Slice 5's design
+  decides [Q8] for them: whether each set the file names is bound to an issuer
+  identifier, and how several sets and `--key-set` combine under the precedence. Holding
+  the sets in the file was the other choice.
+- *Settings from the environment and the file.* `--unsafe`, `--allow-embedded-key` and
+  `--allow-key-override` may come from the environment or the file, as REQUIREMENTS §8's
+  "any of the above" allows. When one does, a warning on stderr and in the result says
+  which setting it is and where it came from, beside the warnings each already gives.
+  Flags only, for these three, was the other choice. Slice 3's design decides the
+  settings that make no sense as standing defaults, such as `--now`, and the file's
+  format: TOML, as REQUIREMENTS §8 has it, or YAML.
+- *The corpus ([T6])*: the W3C VC test-suite fixtures and VC-JOSE-COSE §8's examples,
+  which the maintainer downloads into `./tmp`, each source's license read before
+  anything is committed; a license that does not permit redistribution comes back for
+  decision. The oracles' outputs move to milestone 6, where [T7]'s harness runs the
+  oracles, and the limits' measurement runs again over them there. Running the oracles
+  now, or taking credentials from their repositories' test data now, were the other
+  choices.
+- *The key-set commands* of milestone 2's decisions of 2026-11-24, one that writes a key
+  set from a credential and one that merges key sets, are built before the first
+  release, in milestone 6.
+- *Not in this milestone*: the network opt-ins, progress reporting and
+  `--version --verbose`, all past the first release. The review records REQUIREMENTS
+  §8's sentences on them as later.
+- *The maintainer runs* every debugger and container command, downloads the corpus, and
+  installs a nightly toolchain beside the pinned one for `cargo-fuzz`.
+- *Slices*, one pull request each, each with a design approved before it is built: (1)
+  the result's shape: [Q2], `input.source` and `input.path`, and `key_set`; (2)
+  coverage, [T5]; (3) the configuration file and the environment, with stderr
+  diagnostics; (4) limits in the file, the key set's quadratic loops, the performance
+  tripwire and a `criterion` baseline; (5) key sets the file names, [Q8]; (6) per-path
+  designations, with a provisional hash; (7) [Q7], a VCDM 2.0 §7.1 result for
+  credentials; (8) `vcrd formats`, `vcrd suites`, man pages and completions; (9) the
+  corpus and the limits' defaults, [T6]; (10) fuzzing and property tests, [T2]; (11)
+  Rust 1.101, on its own branch from main once it is stable, at a time the maintainer
+  chooses; (12) the milestone review. Slice 3 follows 1; slices 4, 5 and 6 follow 3, and
+  5 follows 4 too; 7 follows 1 and 6; 8 follows 3 to 7; 9 follows 4; 10's seeds from the
+  corpus follow 9; 2 and 11 follow nothing; 12 is last.
+
+**Decided 2026-12-13**, before slice 1 (the result's shape):
+
+- *[Q2].* A key with no value is omitted, whether it does not apply or applies and has
+  none, in the envelope and in a finding's `detail` alike. The output's one `null` is a
+  credential's own JSON `null`, the `value` of a leaf whose `type` is `null`; a masked
+  value has no `value` key, so that it cannot be taken for a revealed `null`.
+  docs/output.md's "Present" columns say when each key appears, and docs/findings.md
+  when each detail member is absent. A consumer that wants one shape per object selects
+  keys by name, which jq's `{a, b}` does, giving `null` for a key that is absent. Every
+  key always present, `null` or `[]` when there is none, was the other choice. A test
+  checks the rule over the JSON of every committed fixture and example, under inspect
+  and verify, masked and with `--unsafe=2`, and over the caller errors. *Revised
+  2026-12-14*: this block first kept `null` for a key that applies and has no value,
+  naming `proofs[].algorithm` and five detail members; the output had about fifteen, and
+  had judged a key set member's missing `kid` both ways. One rule needs no such
+  judgment.
+- *The input's origin*: a `source` and an optional `path`, which the access mode supplies
+  through `ContextBuilder::input_origin` and core passes through `Report` unchanged. The
+  CLI supplies `file` or `stdin`, and the path as given, never made absolute, written as
+  `Path::display` writes it.
+- *The key set's*: its origin through `KeySet::with_origin`, and a summary in `Report`
+  when the operation is verify and the `Context` holds a set: `bytes`, `members` (the
+  JWKs in `keys`, those set aside as ignored or weak included) and `checks`. In JSON, a
+  top-level `key_set` beside `input`, once for the run; absent for inspect, and without
+  a set.
+- *`text` and `plain`*: just after the status, an Input line and a Key set line
+  (`input.source`, `input.path`, `key_set.path`, `key_set.members`, `key_set.checks`),
+  and `key_set.bytes` from level 2, with `input.bytes`.
+- *Rounds*: (a) vcrd-core; (b) vcrd-cli, with the black-box tests; (c) the rule's test
+  and the documentation.
+
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
 
@@ -1357,7 +1442,7 @@ flags; the same result whether a setting came from a flag, the environment or th
 extended to designations and hashing; fuzz targets run for a fixed budget in CI without a
 panic; limit defaults documented with the measuring command and the corpus.
 
-**Closes.** [Q2], [Q7], [T2], [T5], [T6].
+**Closes.** [Q2], [Q7], [Q8], [T2], [T5], [T6].
 
 **Milestone review.** No new standard. Review the CLI against REQUIREMENTS §8 and §9
 sentence by sentence, each requirement a black-box test. Re-run milestones 1 and 2's review
@@ -1478,7 +1563,11 @@ cheap to wire now. [T7] the differential harness: a workspace-excluded tool crat
 runs vcrd and one oracle over the curated examples and the corpus, compares the
 (parse, inspect, verify) verdict tuple, and stores each disagreement as a fixture; the
 first oracle as a dev-dependency, which REQUIREMENTS §6 permits, with the protocol-level
-services of REQUIREMENTS §11 later. A decision on whether to merge the two test-input
+services of REQUIREMENTS §11 later. The oracles' outputs join milestone 3's corpus, and
+the limits' measurement runs again over it (milestone 3, decided 2026-12-12). The two
+key-set commands milestone 2 left as follow-ons (decided 2026-11-24): one that writes a
+key set from a credential, and one that merges key sets (milestone 3, decided
+2026-12-12). A decision on whether to merge the two test-input
 generators, in `vcrd-core/tests/fixtures.rs` and `vcrd-cli/tests/support`, into one that
 other access modes can use too, such as a test-only workspace crate (noted 2026-11-25;
 milestone 2 keeps them apart, as decided on 2026-11-18). [D1], [D2]. The threat model promoted to
@@ -1503,7 +1592,7 @@ while features are being added. The tasks known so far:
   development is active, with the non-blocking latest-stable CI job as early warning. Each
   move runs the debugging guide again, since the lldb formatters come with the toolchain,
   and checks whether a stock lldb now shows the enums slice 4 found wrong. If one does,
-  CodeLLDB's package leaves the image (milestone 2, the Rust 1.101 task).
+  CodeLLDB's package leaves the image (milestone 3, the Rust 1.101 task).
 - *The debugging image*: its apt snapshot time, its base image's digest and its CodeLLDB
   version moved together, and the debugging guide run again (milestone 2, slice 4).
   CodeLLDB on the maintainer's Mac updates itself in VS Code, so the image's version falls

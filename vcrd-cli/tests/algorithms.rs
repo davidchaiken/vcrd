@@ -4,9 +4,9 @@
 #[cfg(test)]
 mod support;
 
-use helpers::{allowed_sorted, codes, committed_credentials, supported};
+use helpers::{allowed_sorted, codes, supported};
 use serde_json::json;
-use support::{EXAMPLE, NOW, fixture, json, vcrd};
+use support::{EXAMPLE, NOW, committed_credentials, fixture, json, vcrd};
 use vcrd_core::{AlgorithmAllowlist, JWS_ALGORITHMS};
 
 /// Each value of `--algorithms` that cannot be an allowlist, with its names split at the
@@ -280,9 +280,6 @@ fn equivalent_lists_give_the_same_output() {
 /// test functions (docs/reviews/milestone-0.md, gap 1).
 #[cfg(test)]
 mod helpers {
-    use std::fs;
-    use std::path::PathBuf;
-
     use serde_json::Value;
     use vcrd_core::Registry;
 
@@ -314,33 +311,5 @@ mod helpers {
             .iter()
             .map(|f| f["code"].as_str().unwrap().to_owned())
             .collect()
-    }
-
-    /// Every committed credential, the example's and the fixtures', with the key set
-    /// beside it when there is one (`X.jwks.json` beside `X.jwt`): every file under
-    /// examples/ and fixtures/ but the READMEs and the key sets.
-    pub fn committed_credentials() -> Vec<(String, Option<String>)> {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-        let mut credentials = Vec::new();
-        for dir in ["examples", "fixtures"] {
-            let mut paths: Vec<PathBuf> = fs::read_dir(format!("{root}/{dir}"))
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| {
-                    let name = path.file_name().unwrap().to_str().unwrap();
-                    name != "README.md" && !name.ends_with(".jwks.json")
-                })
-                .collect();
-            paths.sort();
-            for path in paths {
-                let key_set = path.with_extension("jwks.json");
-                let key_set = key_set
-                    .exists()
-                    .then(|| key_set.to_str().unwrap().to_owned());
-                credentials.push((path.to_str().unwrap().to_owned(), key_set));
-            }
-        }
-        assert!(!credentials.is_empty(), "no committed credentials");
-        credentials
     }
 }

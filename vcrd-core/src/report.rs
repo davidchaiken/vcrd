@@ -2,6 +2,7 @@
 
 use crate::document::{ClassedJson, ContainedInput, Document};
 use crate::finding::{Finding, KeySourceKind, Severity};
+use crate::key_set::KeySetSummary;
 use crate::keys::KeyProvenance;
 use crate::registry::{FormatId, ProfileId, SuiteId};
 
@@ -12,6 +13,9 @@ use crate::registry::{FormatId, ProfileId, SuiteId};
 #[derive(Clone, Debug)]
 pub struct Report {
     pub input: InputSummary,
+    /// The caller's key set, when the operation is verify and the context holds one.
+    /// `None` in a contained result: the run's key set is reported once.
+    pub key_set: Option<KeySetSummary>,
     pub parse: PhaseOutcome<ParseOutput>,
     pub inspect: PhaseOutcome<InspectOutput>,
     pub verify: PhaseOutcome<VerifyOutput>,
@@ -120,9 +124,24 @@ pub enum Missing {
     KeyMaterial { consulted: Vec<KeySourceKind> },
 }
 
+/// Where an input or a key set came from, in the terms of the access mode that read it:
+/// for the CLI, `file` with the path as the caller gave it, or `stdin`. Core passes it
+/// through to the result and never reads it, so that every access mode reports where
+/// its inputs came from alike (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The kind of source, such as `file` or `stdin`.
+    pub source: String,
+    /// The source's name as the caller gave it, such as a file's path; none for
+    /// standard input.
+    pub path: Option<String>,
+}
+
 /// What is known about the input before and during parsing.
 #[derive(Clone, Debug, Default)]
 pub struct InputSummary {
+    /// Where the input came from, when the access mode says.
+    pub origin: Option<Origin>,
     /// The input's length in bytes.
     pub bytes: usize,
     /// The nesting depth of the decoded payload, once measured (ARCHITECTURE §4).

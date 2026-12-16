@@ -12,10 +12,10 @@ use vcrd_core::{
     Attribution, Base64urlProblem, BlockReason, Check, ClaimLocation, Context, CritProblem,
     DateField, DeclaredAlgorithm, DidKeyProblem, Document, DocumentKind, Finding, FindingDetail,
     IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment, KeyRef, KeySecret,
-    KeySetMemberProblem, KeySourceKind, KeyType, LanguageValueProblem, LeafClass, MemberExclusion,
-    MemberRef, Missing, NotDeciding, NotEvaluatedReason, Phase, PhaseOutcome, ProofOutcome,
-    PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation, Revealed, Severity,
-    Treatment, Validity, ValueKind, WeakKeyCriterion, render,
+    KeySetChecks, KeySetMemberProblem, KeySetSummary, KeySourceKind, KeyType, LanguageValueProblem,
+    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Origin, Phase,
+    PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation,
+    Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
@@ -79,6 +79,10 @@ pub struct ErrorView {
 #[derive(Debug, Serialize)]
 pub struct ResultView {
     pub input: InputView,
+    /// The caller's key set, when verify read one; once for the run, so never in a
+    /// contained result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_set: Option<KeySetView>,
     pub phases: PhasesView,
     pub proofs: Vec<ProofView>,
     pub findings: Vec<FindingView>,
@@ -103,11 +107,57 @@ pub struct RevealView {
 
 #[derive(Debug, Serialize)]
 pub struct InputView {
+    /// `file` or `stdin`; absent when the command line was not understood, so that no
+    /// input was identified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The file's path as given on the command line, never made absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<&'static str>,
+}
+
+impl InputView {
+    fn with_origin(origin: Option<&Origin>, bytes: usize) -> InputView {
+        InputView {
+            source: origin.map(|o| o.source.clone()),
+            path: origin.and_then(|o| o.path.clone()),
+            bytes,
+            depth: None,
+            format: None,
+        }
+    }
+}
+
+/// The caller's key set (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
+#[derive(Debug, Serialize)]
+pub struct KeySetView {
+    /// As given on the command line, never made absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub bytes: usize,
+    /// Every JWK in its `keys`, those ignored or set aside as weak included.
+    pub members: usize,
+    /// `strict` or `lenient`, `--key-set-checks`.
+    pub checks: &'static str,
+}
+
+impl From<&KeySetSummary> for KeySetView {
+    fn from(summary: &KeySetSummary) -> Self {
+        KeySetView {
+            path: summary.origin.as_ref().and_then(|o| o.path.clone()),
+            bytes: summary.bytes,
+            members: summary.members,
+            checks: match summary.checks {
+                KeySetChecks::Strict => "strict",
+                KeySetChecks::Lenient => "lenient",
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +194,8 @@ pub struct BlockedView {
 #[derive(Debug, Serialize)]
 pub struct ProofView {
     pub suite: &'static str,
+    /// Absent when the proof declares none.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub algorithm: Option<String>,
     pub outcome: &'static str,
     pub key_provenance: ProvenanceView,
@@ -334,8 +386,9 @@ pub fn envelope(report: &Report, ctx: &Context, size: Option<u64>) -> Envelope {
     }
 }
 
-/// The envelope for a caller error: no phase ran (ARCHITECTURE §4, `vcrd-cli`).
-pub fn caller_error(code: &'static str, message: String) -> Envelope {
+/// The envelope for a caller error: no phase ran (ARCHITECTURE §4, `vcrd-cli`). `input`
+/// is the input the command line named, when it was understood.
+pub fn caller_error(code: &'static str, message: String, input: Option<&Origin>) -> Envelope {
     let not_run = || PhaseView {
         outcome: "not_reached",
         blocked_by: None,
@@ -349,11 +402,8 @@ pub fn caller_error(code: &'static str, message: String) -> Envelope {
         warnings: Vec::new(),
         error: Some(ErrorView { code, message }),
         result: ResultView {
-            input: InputView {
-                bytes: 0,
-                depth: None,
-                format: None,
-            },
+            input: InputView::with_origin(input, 0),
+            key_set: None,
             phases: PhasesView {
                 parse: not_run(),
                 inspect: not_run(),
@@ -374,10 +424,11 @@ fn result(report: &Report, rendered: Option<&Rendered>, size: Option<u64>) -> Re
     let document = report.parse.output().and_then(|p| p.document.as_ref());
     ResultView {
         input: InputView {
-            bytes: report.input.bytes,
             depth: report.input.depth,
             format: report.input.format.map(|f| f.0),
+            ..InputView::with_origin(report.input.origin.as_ref(), report.input.bytes)
         },
+        key_set: report.key_set.as_ref().map(KeySetView::from),
         phases: PhasesView {
             parse: phase(&report.parse),
             inspect: phase(&report.inspect),
@@ -550,15 +601,33 @@ fn finding(f: &Finding, size: Option<u64>) -> FindingView {
             Severity::Warning => "warning",
             Severity::Error => "error",
         },
-        detail: detail(&f.detail, size),
+        detail: omit_absent(detail(&f.detail, size)),
     }
 }
 
-/// One arm per variant, tagged by `type` (ARCHITECTURE §6). A `segment` of `null`
-/// means the input as a whole.
+/// A detail without the members that have no value: `detail` writes an absent `Option`
+/// as `null`, and the output omits it (DEVELOPMENT-PLAN.md, milestone 3, decided
+/// 2026-12-13). Every `null` in a detail is such an absence, never a credential's own
+/// `null`: no `FindingDetail` holds a value of the credential's.
+fn omit_absent(value: Value) -> Value {
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .filter(|(_, member)| !member.is_null())
+                .map(|(name, member)| (name, omit_absent(member)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(omit_absent).collect()),
+        other => other,
+    }
+}
+
+/// One arm per variant, tagged by `type` (ARCHITECTURE §6). An absent `segment` means
+/// the input as a whole.
 fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
     match detail {
-        // `read` is what core was given; `size` is the file's size, `null` when the
+        // `read` is what core was given; `size` is the file's size, absent when the
         // input is not a file, which means more than `limit`.
         FindingDetail::InputTooLarge { limit, found } => json!({
             "type": "input_too_large",
@@ -1234,8 +1303,8 @@ fn key_secret_path(proof: usize, key: usize, parameter: &str) -> String {
 }
 
 /// A proof's time and the clock it was compared with. `value` is the JSON number as
-/// written; `value_date_time` is the same instant in RFC 3339, `null` when it is outside
-/// the years -9999 to 9999.
+/// written; `value_date_time` is the same instant in RFC 3339, absent when it is
+/// outside the years -9999 to 9999.
 fn proof_time(
     kind: &str,
     claim: &str,
