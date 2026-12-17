@@ -953,15 +953,16 @@ phase built on the same core), and the risk-based trust-advice layer described i
   it's also itself dual MIT/Apache-2.0 licensed. Benchmarks are run on demand or on a
   schedule, not as a PR gate.
 - **Code coverage** is measured with `cargo-llvm-cov`, in CI on every pull request and
-  locally on demand, and reported per file. It informs review and does not gate it;
-  comparing two commits is done by hand. The policy (stated in `docs/coverage.md`, which
-  `CONTRIBUTING.md` will link) is that contributors write tests for their code, and
-  reviewers watch coverage and may ask for more tests. Coverage is a signal, not proof of
-  correctness, and shouldn't be gamed with tests that execute a line without asserting
-  anything meaningful. If Codecov is used for reporting, it must be wired in via their
-  official GitHub Action pinned to a commit SHA — not a `curl | bash` uploader script,
-  which was the actual vector in a 2021 supply-chain compromise that used Codecov's bash
-  uploader to exfiltrate CI secrets from downstream projects.
+  locally on demand, and reported per file. It informs review and does not gate it. Each
+  pull request commits the per-file table, so that its diff shows how coverage changed,
+  new files included; no tool compares one table with another. The policy (stated in
+  `docs/coverage.md`, which `CONTRIBUTING.md` will link) is that contributors write tests
+  for their code, and reviewers watch coverage and may ask for more tests. Coverage is a
+  signal, not proof of correctness, and shouldn't be gamed with tests that execute a line
+  without asserting anything meaningful. If Codecov is used for reporting, it must be
+  wired in via their official GitHub Action pinned to a commit SHA — not a `curl | bash`
+  uploader script, which was the actual vector in a 2021 supply-chain compromise that used
+  Codecov's bash uploader to exfiltrate CI secrets from downstream projects.
 
 ## 12. Security Posture
 

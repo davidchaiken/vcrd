@@ -1339,10 +1339,11 @@ change.
 - ~~**[T5] Set up `cargo-llvm-cov` coverage tracking** with the ratchet policy, not a hard
   gate (REQUIREMENTS §11), and document the policy in `CONTRIBUTING.md` ([P2]; formerly
   REQUIREMENTS §16 item 12).~~ Resolved in milestone 3, slice 2: `make coverage` and CI's
-  `coverage` job report each file's coverage, with no comparison and no gate, and the
-  policy is in `docs/coverage.md`, which `CONTRIBUTING.md` will link ([P2]). The ratchet
-  was dropped: comparing two commits is done by hand (DEVELOPMENT-PLAN.md, milestone 3,
-  decided 2026-12-15).
+  `coverage` job report each file's coverage, with no gate, and the policy is in
+  `docs/coverage.md`, which `CONTRIBUTING.md` will link ([P2]). The ratchet was dropped:
+  each pull request commits the table as `docs/coverage-summary.txt`, and its diff shows
+  how coverage changed; no tool compares two tables (DEVELOPMENT-PLAN.md, milestone 3,
+  decided 2026-12-15, revised 2026-12-17).
 - **[T6] Derive structural-limit defaults from a real corpus** (REQUIREMENTS §6). The
   measuring tool exists in the prototype (`vcrd measure`); what is missing is a corpus of
   credentials nobody on this project wrote. Hand-authored fixtures understate realistic

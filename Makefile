@@ -5,8 +5,8 @@
 #                       stopping at the first failure
 #   make -k ci-ok       the same, but running every job and reporting each failure
 #   make latest-stable  the non-blocking job, on the latest stable toolchain
-#   make coverage       each file's test coverage, and an HTML report: a CI job that
-#                       ci-ok does not wait for
+#   make coverage       each file's test coverage, into docs/coverage-summary.txt, and
+#                       an HTML report: a CI job that ci-ok does not wait for
 #   make test-powerset  every combination of vcrd-core's features: required in CI,
 #                       left out of make ci-ok
 #   make test-timing    the timing tests, optimized, on demand: in no CI job
@@ -30,6 +30,9 @@ TOOLS := target/tools
 # cargo-llvm-cov's build and its reports, in cargo's target directory.
 COVERAGE_BUILD := $(or $(CARGO_TARGET_DIR),target)/llvm-cov-target
 COVERAGE := $(or $(CARGO_TARGET_DIR),target)/llvm-cov
+# The table of each file's coverage, committed with each pull request, so that the pull
+# request's diff shows how its coverage changed.
+COVERAGE_TABLE := docs/coverage-summary.txt
 
 .PHONY: help ci-ok fmt test lints-fire supply-chain latest-stable coverage test-powerset \
 	test-timing debug-image tools-hack tools-supply-chain tools-coverage clean clean-build \
@@ -75,18 +78,18 @@ latest-stable: tools-hack
 
 # Each file's test coverage (docs/coverage.md): the workspace's tests, every feature
 # on, run under cargo-llvm-cov. Prints a table of each file's regions, functions and
-# lines, kept in $(COVERAGE)/summary.txt for the coverage job's summary, and writes an
-# HTML report that shows how many times each line ran. No comparison and no threshold:
-# CI's coverage job runs it, and ci-ok does not wait for it. `rustup component add`
-# does nothing when the component is already there.
+# lines and writes it to $(COVERAGE_TABLE), which each pull request commits and the
+# coverage job puts in its summary, and writes an HTML report that shows how many times
+# each line ran. No threshold: CI's coverage job runs it, and ci-ok does not wait for
+# it. `rustup component add` does nothing when the component is already there.
 coverage: tools-coverage
 	rustup component add llvm-tools
 	$(TOOLS)/bin/cargo-llvm-cov llvm-cov clean --workspace
 	$(TOOLS)/bin/cargo-llvm-cov llvm-cov --workspace --all-features --locked --no-report
 	$(TOOLS)/bin/cargo-llvm-cov llvm-cov report --html
-	$(TOOLS)/bin/cargo-llvm-cov llvm-cov report --color never > "$(COVERAGE)/summary.txt"
-	@cat "$(COVERAGE)/summary.txt"
-	@echo "coverage: the table is in $(COVERAGE)/summary.txt, the HTML report in $(COVERAGE)/html/index.html"
+	$(TOOLS)/bin/cargo-llvm-cov llvm-cov report --color never > $(COVERAGE_TABLE)
+	@cat $(COVERAGE_TABLE)
+	@echo "coverage: the table is in $(COVERAGE_TABLE), to commit; the HTML report is in $(COVERAGE)/html/index.html"
 
 test-powerset: tools-hack
 	scripts/feature-matrix.sh --powerset

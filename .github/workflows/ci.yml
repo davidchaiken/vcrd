@@ -179,10 +179,12 @@ jobs:
         run: make test-powerset
 
   coverage:
-    # Each file's test coverage, in the job's summary (docs/coverage.md). No
-    # comparison and no threshold: ci-ok does not wait for it, and it fails only
-    # when a test or the tool does. The weekly schedule changes no code, so it
-    # skips this job.
+    # Each file's test coverage, measured here, in the job's summary
+    # (docs/coverage.md). The table a pull request commits, whose diff shows how
+    # its coverage changed, is the contributor's own measurement; this job
+    # overwrites it only in its own checkout. No threshold: ci-ok does not wait
+    # for it, and it fails only when a test or the tool does. The weekly schedule
+    # changes no code, so it skips this job.
     name: coverage
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -214,7 +216,7 @@ jobs:
         run: |
           {
             echo '```text'
-            cat target/llvm-cov/summary.txt
+            cat docs/coverage-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

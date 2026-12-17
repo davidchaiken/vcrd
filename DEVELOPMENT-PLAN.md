@@ -1339,7 +1339,8 @@ through `--format json`, a format of its own, or a conforming part of the envelo
 milestone 4 extends it to presentations.
 Stderr diagnostics per verbosity level. [T2] `cargo-fuzz` targets for the JWS parser and
 the depth prescan, seeded from fixtures, in a workspace-excluded `fuzz/` on a nightly job.
-[T5] each file's test coverage, from `make coverage` and a CI job, with the policy in
+[T5] each file's test coverage, from `make coverage` and a CI job, committed as
+`docs/coverage-summary.txt` with each pull request, with the policy in
 `docs/coverage.md` for `CONTRIBUTING.md` to link. [T6] structural
 limits derived from a corpus nobody on the project wrote: the W3C VC test-suite fixtures,
 VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names, each with
@@ -1451,7 +1452,12 @@ timing test makes them.
   no drop is flagged; to compare two commits, run `make coverage` in a checkout of each.
   ci-ok does not wait for the job. Measuring the base in the same job, `main`'s last
   artifact, and a committed baseline file were the choices considered. REQUIREMENTS §11
-  drops its ratchet to match.
+  drops its ratchet to match. *Revised 2026-12-17*: each pull request commits the table,
+  which `make coverage` writes to `docs/coverage-summary.txt`, so that its diff shows how
+  each file's coverage changed and each new file's coverage; no tool compares two
+  tables. A job that compares them and posts the drops and the new files' coverage as a
+  comment on the pull request was considered and not taken: a comment needs a token with
+  `pull-requests: write`, and ci.yml grants none.
 - *The policy*, in `docs/coverage.md`, which `CONTRIBUTING.md` links in milestone 6:
   contributors write tests for their code; reviewers watch coverage and may ask for more
   tests.

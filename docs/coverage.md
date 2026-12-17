@@ -21,18 +21,21 @@ make coverage
 
 This target runs the tests of both crates under cargo-llvm-cov, at the version the Makefile pins.
 It prints a table of each file's regions, functions and lines, how many no test ran, and a
-total, and keeps the table in [`target/llvm-cov/summary.txt`](../target/llvm-cov/summary.txt).
-The HTML report, [`target/llvm-cov/html/index.html`](../target/llvm-cov/html/index.html),
-shows each source file with the number of times each line ran, and marks the regions that
-did not run. (The links to these artifacts only work locally after a coverage run.)
+total, and writes the table to [`docs/coverage-summary.txt`](coverage-summary.txt). The
+HTML report, `target/llvm-cov/html/index.html`, shows each source file with the number of
+times each line ran, and marks the regions that did not run.
 
 The first run builds cargo-llvm-cov into `target/tools` and adds the `llvm-tools`
 component to the toolchain `rust-toolchain.toml` specifies. `make clean-build` removes the
-reports and the instrumented build.
+HTML report and the instrumented build.
+
+**Before each pull request**, run `make coverage` and commit `docs/coverage-summary.txt`
+with your changes. Reviewers then see, in the pull request's diff of that file, how each
+file's coverage changed and the coverage of each new file. To compare any two commits, run
+`make coverage` in a checkout of each.
 
 On every pull request and every push to `main`, CI's `coverage` job runs `make coverage`
-and puts the table in the job's summary. Nothing compares one run with another: to compare
-two commits, run `make coverage` in a checkout of each.
+and puts its own table in the job's summary.
 
 ## What the figures count
 
