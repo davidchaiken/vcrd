@@ -178,6 +178,46 @@ jobs:
       - name: Clippy and tests over every combination of vcrd-core's features
         run: make test-powerset
 
+  coverage:
+    # Each file's test coverage, in the job's summary (docs/coverage.md). No
+    # comparison and no threshold: ci-ok does not wait for it, and it fails only
+    # when a test or the tool does. The weekly schedule changes no code, so it
+    # skips this job.
+    name: coverage
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain named in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && cargo --version
+      # Cached as cargo-hack is; see supply-chain.
+      - name: Restore cargo-llvm-cov built by an earlier run
+        id: coverage-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools
+          key: cargo-llvm-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'rust-toolchain.toml') }}
+      - name: Build cargo-llvm-cov from crates.io, unless restored
+        run: make tools-coverage
+      - name: Save cargo-llvm-cov
+        if: steps.coverage-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools
+          key: ${{ steps.coverage-cache.outputs.cache-primary-key }}
+      - name: Tests under cargo-llvm-cov
+        run: make coverage
+      - name: Each file's coverage, in the job summary
+        run: |
+          {
+            echo '```text'
+            cat target/llvm-cov/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   ci-ok:
     # The one status check the main ruleset requires. GitHub reports a job that
     # was skipped because a job it needs failed as successful, which would let a
