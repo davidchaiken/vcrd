@@ -24,7 +24,7 @@ It prints a table of each file's regions, functions and lines, how many no test 
 total, and keeps the table in [`target/llvm-cov/summary.txt`](../target/llvm-cov/summary.txt).
 The HTML report, [`target/llvm-cov/html/index.html`](../target/llvm-cov/html/index.html),
 shows each source file with the number of times each line ran, and marks the regions that
-did not run.
+did not run. (The links to these artifacts only work locally after a coverage run.)
 
 The first run builds cargo-llvm-cov into `target/tools` and adds the `llvm-tools`
 component to the toolchain `rust-toolchain.toml` specifies. `make clean-build` removes the
