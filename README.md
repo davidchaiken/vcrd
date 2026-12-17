@@ -26,6 +26,9 @@ condition vcrd must report.
 [`docs/debugging.md`](docs/debugging.md) describes how to step through vcrd in a
 debugger, and how to check its results with other tools.
 
+[`docs/coverage.md`](docs/coverage.md) states the test-coverage policy, and how to
+measure coverage with `make coverage`.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

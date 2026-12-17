@@ -1325,7 +1325,10 @@ and the guide's sentences on which lldb matters change with it. The maintainer r
 debugger and container command.
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
-`text` and `plain` at levels 1–3 just after the status. With it, the key set's (decided
+`text` and `plain` at levels 1–3 just after the status. The exception is a usage error:
+vcrd could not parse the command line, so it does not know which argument, if any, names
+the input, and `input` is `{"bytes": 0}`, with no Input line (slice 1, accepted
+2026-12-15). With it, the key set's (decided
 2026-11-25): a top-level `key_set` beside `input` when verify reads one, with `path` as
 given on the command line, never made absolute, `bytes`, `members` and `checks`, shown
 where `input`'s source is. vcrd-core's `Report` carries both, each with a label the access
@@ -1336,7 +1339,9 @@ through `--format json`, a format of its own, or a conforming part of the envelo
 milestone 4 extends it to presentations.
 Stderr diagnostics per verbosity level. [T2] `cargo-fuzz` targets for the JWS parser and
 the depth prescan, seeded from fixtures, in a workspace-excluded `fuzz/` on a nightly job.
-[T5] coverage with the ratchet policy text ready for `CONTRIBUTING.md`. [T6] structural
+[T5] each file's test coverage, from `make coverage` and a CI job, committed as
+`docs/coverage-summary.txt` with each pull request, with the policy in
+`docs/coverage.md` for `CONTRIBUTING.md` to link. [T6] structural
 limits derived from a corpus nobody on the project wrote: the W3C VC test-suite fixtures,
 VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names, each with
 source and license tracked. Property tests: base64url and JWS split/join round trips, and
@@ -1434,6 +1439,31 @@ timing test makes them.
   and `key_set.bytes` from level 2, with `input.bytes`.
 - *Rounds*: (a) vcrd-core; (b) vcrd-cli, with the black-box tests; (c) the rule's test
   and the documentation.
+
+**Decided 2026-12-15**, before slice 2 (coverage):
+
+- *What is reported*: cargo-llvm-cov's own table of each file's regions, functions and
+  lines, and a total, for one build of the workspace with every feature on; printed by
+  `make coverage`, with an HTML report beside it, and put in the summary of CI's
+  `coverage` job. The inline `#[cfg(test)]` modules in `src/` count with their files.
+  Merging the other feature builds, and moving the test modules into files of their own
+  or measuring on nightly with `coverage(off)`, were the other choices.
+- *No comparison, no gate*: no job compares a pull request's coverage with `main`'s, and
+  no drop is flagged; to compare two commits, run `make coverage` in a checkout of each.
+  ci-ok does not wait for the job. Measuring the base in the same job, `main`'s last
+  artifact, and a committed baseline file were the choices considered. REQUIREMENTS §11
+  drops its ratchet to match. *Revised 2026-12-17*: each pull request commits the table,
+  which `make coverage` writes to `docs/coverage-summary.txt`, so that its diff shows how
+  each file's coverage changed and each new file's coverage; no tool compares two
+  tables. A job that compares them and posts the drops and the new files' coverage as a
+  comment on the pull request was considered and not taken: a comment needs a token with
+  `pull-requests: write`, and ci.yml grants none.
+- *The policy*, in `docs/coverage.md`, which `CONTRIBUTING.md` links in milestone 6:
+  contributors write tests for their code; reviewers watch coverage and may ask for more
+  tests.
+- *`llvm-tools`*: `make coverage` adds the component to the toolchain in use. Listing it
+  in `rust-toolchain.toml` would install it for every CI job and the debugging image.
+- *Rounds*: (a) the make target and the CI job; (b) the documentation.
 
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
@@ -1556,7 +1586,8 @@ be used" **[verified]**).
 **Scope.** [P6] first: the move to a GitHub organization, with CODEOWNERS naming its
 maintainers team, since Trusted Publishing and the release URLs below name the repository's
 owner. [P1] Conventional Commits and a generated `CHANGELOG.md`; [P2]
-`CONTRIBUTING.md` (build and test commands, the trait on-ramp, the coverage policy, the
+`CONTRIBUTING.md` (build and test commands, the trait on-ramp, the coverage policy in
+`docs/coverage.md`, the
 versioning-split intent of REQUIREMENTS §7, the debugging guide), issue and PR templates,
 `CODE_OF_CONDUCT.md` with a project contact alias and [P5]. [T4] `cargo-semver-checks`,
 cheap to wire now. [T7] the differential harness: a workspace-excluded tool crate that

@@ -1336,9 +1336,14 @@ change.
   timestamp (formerly REQUIREMENTS §16 item 4).
 - **[T4] Wire up `cargo-semver-checks` in CI** before the 1.0 release (REQUIREMENTS §13;
   formerly §16 item 6).
-- **[T5] Set up `cargo-llvm-cov` coverage tracking** with the ratchet policy, not a hard
+- ~~**[T5] Set up `cargo-llvm-cov` coverage tracking** with the ratchet policy, not a hard
   gate (REQUIREMENTS §11), and document the policy in `CONTRIBUTING.md` ([P2]; formerly
-  REQUIREMENTS §16 item 12).
+  REQUIREMENTS §16 item 12).~~ Resolved in milestone 3, slice 2: `make coverage` and CI's
+  `coverage` job report each file's coverage, with no gate, and the policy is in
+  `docs/coverage.md`, which `CONTRIBUTING.md` will link ([P2]). The ratchet was dropped:
+  each pull request commits the table as `docs/coverage-summary.txt`, and its diff shows
+  how coverage changed; no tool compares two tables (DEVELOPMENT-PLAN.md, milestone 3,
+  decided 2026-12-15, revised 2026-12-17).
 - **[T6] Derive structural-limit defaults from a real corpus** (REQUIREMENTS §6). The
   measuring tool exists in the prototype (`vcrd measure`); what is missing is a corpus of
   credentials nobody on this project wrote. Hand-authored fixtures understate realistic
@@ -1510,7 +1515,7 @@ change.
   discussed with other people (REQUIREMENTS §14; formerly §16 item 5).
 - **[P2] Add `CONTRIBUTING.md`, issue and pull-request templates, and
   `CODE_OF_CONDUCT.md`**, at the same milestone as [P1] (REQUIREMENTS §14; formerly §16
-  item 7).
+  item 7). `CONTRIBUTING.md` links the coverage policy in `docs/coverage.md` ([T5]).
 - ~~**[P3] Enable GitHub's "require approval for first-time contributor workflows"
   setting.** Early setup, not gated on going public, since it costs nothing while the
   project is solo-maintained (REQUIREMENTS §12; formerly §16 item 8).~~
