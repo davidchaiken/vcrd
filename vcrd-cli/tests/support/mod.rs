@@ -52,8 +52,36 @@ pub fn committed_credentials() -> Vec<(String, Option<String>)> {
 /// Inside the example's validity period.
 pub const NOW: &str = "2026-10-01T00:00:00Z";
 
+/// `vcrd`, out of reach of the settings of whoever runs the tests: every inherited
+/// variable named `VCRD_…` is removed, and `XDG_CONFIG_HOME` is a directory no test
+/// creates, so there is never a configuration file at the default location
+/// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-17). The rest of the environment
+/// is kept: cargo-llvm-cov passes `LLVM_PROFILE_FILE` through it, so that these runs
+/// count toward coverage.
 pub fn vcrd() -> Command {
-    Command::cargo_bin("vcrd").unwrap()
+    let mut command = Command::cargo_bin("vcrd").unwrap();
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| name.starts_with("VCRD_")) {
+            command.env_remove(name);
+        }
+    }
+    command.env("XDG_CONFIG_HOME", no_config_home());
+    command
+}
+
+/// The `XDG_CONFIG_HOME` that `vcrd()` gives: a directory no test creates.
+pub fn no_config_home() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-config-home")
+}
+
+/// Writes a configuration file under `CARGO_TARGET_TMPDIR`, in `settings/`, and returns
+/// its path. Each test names its own files, since the tests run in parallel.
+pub fn config_file(name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("settings");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, contents).unwrap();
+    path
 }
 
 /// Base64url without padding (RFC 7515 §2), decoded.

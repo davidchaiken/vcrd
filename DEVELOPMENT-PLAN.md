@@ -1465,6 +1465,36 @@ timing test makes them.
   in `rust-toolchain.toml` would install it for every CI job and the debugging image.
 - *Rounds*: (a) the make target and the CI job; (b) the documentation.
 
+**Decided 2026-12-17**, before slice 3 (the configuration file and the environment):
+
+- *The file's format*: TOML, as REQUIREMENTS §8 has it, read by the `toml` crate without
+  its writer. YAML was the other choice: Rust's serde YAML crates are deprecated
+  (`serde_yaml`), unsound and unmaintained (`serde_yml`, RUSTSEC-2025-0068), or forks
+  with no release since 2024, and YAML 1.1 and 1.2 type an unquoted `no` or `off`
+  differently.
+- *Flags only*: `--now`, since a clock fixed as a standing default would judge every
+  validity period at that time; and `--key-set` until slice 5. The flag and the
+  environment, or all three sources with a warning, were the other choices for `--now`.
+- *Where the file is*: `$XDG_CONFIG_HOME/vcrd/config.toml`, or
+  `$HOME/.config/vcrd/config.toml` when `XDG_CONFIG_HOME` is unset, empty or relative, on
+  Linux and macOS alike, and no default file on another OS. vcrd finds it with its own
+  code: the `directories` crate depends on `option-ext`, which is MPL-2.0.
+  `$HOME/Library/Application Support` on macOS was the other choice.
+- *Another file, or none*: `--config FILE` or `VCRD_CONFIG`, and `--no-config` for none.
+  `--config /dev/null` was the other choice.
+- *Undoing a standing setting from the command line*: `--no-allow-embedded-key` and
+  `--no-allow-key-override`, each paired with its opt-in, the later of the two winning;
+  and `--algorithms all`, for every algorithm vcrd supports. An optional value,
+  `--allow-embedded-key=false`, and no keyword were the other choices.
+- *Sources in the result*: a top-level `settings` object with each setting's value and
+  source and the file's path, beside the opt-ins' warnings. The warnings alone, or the
+  warnings with members naming the setting and its source, were the other choices.
+- *Rounds*: (a) resolution: the settings from each source, the file and its location,
+  the new flags, the caller errors for a bad file or variable, and the black-box tests
+  of the precedence; (b) reporting: the opt-ins' warnings, `settings`, the format of a
+  caller error from the environment and the file, and stderr diagnostics; (c) the
+  documentation.
+
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
 

@@ -13,6 +13,7 @@ compile_error!("vcrd-cli needs at least one proof suite feature, such as `jws`")
 
 mod args;
 mod exit;
+mod settings;
 mod text;
 mod view;
 
@@ -22,11 +23,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::Parser;
 use clap::error::ErrorKind;
+use clap::{CommandFactory, FromArgMatches};
 use vcrd_core::{
-    AlgorithmAllowlist, Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks,
-    KeySetError, Limits, Origin, Registry, SystemClock,
+    Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks, KeySetError, Limits,
+    Origin, Registry, SystemClock,
 };
 
 use args::{Cli, Operation, OutputFormat};
@@ -35,14 +36,16 @@ use view::Envelope;
 fn main() -> ExitCode {
     let raw = args::normalize(std::env::args_os().collect());
     // The fallible entry point: clap's own exit would use status 2, which vcrd
-    // assigns to a parse failure (ARCHITECTURE §6).
-    let cli = match Cli::try_parse_from(&raw) {
+    // assigns to a parse failure (ARCHITECTURE §6). The matches are kept, so that
+    // `settings` can tell a flag given from a default.
+    let matches = match Cli::command().try_get_matches_from(&raw) {
+        Ok(matches) => matches,
+        Err(error) => return usage_error(&error, &raw),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => return usage_error(&error, &raw),
     };
-    let format = cli.options.format;
-    let verbosity = cli.options.verbosity;
-    let unsafe_level = cli.options.unsafe_level;
     let (operation, file) = cli.operation();
     // The input as the command line names it, reported in every result from here on,
     // caller errors included (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
@@ -53,6 +56,24 @@ fn main() -> ExitCode {
             path: None,
         },
     };
+    let settings = match settings::resolve(
+        &cli.options,
+        &matches,
+        &|name| std::env::var_os(name),
+        std::env::home_dir(),
+    ) {
+        Ok(settings) => settings,
+        Err(error) => {
+            // The command line's format and verbosity: they are all that is known.
+            let (format, verbosity) = (cli.options.format, cli.options.verbosity);
+            eprintln_unless_quiet(verbosity, &error.message);
+            let envelope = view::caller_error(error.code, error.message, Some(&input_origin));
+            return emit(&envelope, format, verbosity);
+        }
+    };
+    let format = settings.format.value;
+    let verbosity = settings.verbosity.value;
+    let unsafe_level = settings.unsafe_level.value;
 
     let designations = match unsafe_level {
         0 => Designations::mask_claims(),
@@ -70,31 +91,28 @@ fn main() -> ExitCode {
         eprintln!("vcrd: WARNING: {}", warning.message);
     }
 
-    let skew = Duration::from_secs(cli.options.clock_skew);
+    let skew = Duration::from_secs(settings.clock_skew.value);
     let key_policy = KeyPolicy {
-        allow_embedded_key_alone: cli.options.allow_embedded_key,
-        allow_caller_key_override: cli.options.allow_key_override,
+        allow_embedded_key_alone: settings.allow_embedded_key.value,
+        allow_caller_key_override: settings.allow_key_override.value,
     };
     // Read by verify alone, as the key options are (DEVELOPMENT-PLAN.md, milestone 2,
     // decided 2026-11-28).
-    let algorithms = match cli
-        .options
-        .algorithms
-        .as_deref()
-        .filter(|_| operation == Operation::Verify)
-    {
-        None => None,
-        Some(names) => match AlgorithmAllowlist::new(names) {
-            Ok(algorithms) => Some(algorithms),
+    let algorithms = if operation == Operation::Verify {
+        match settings::allowlist(&settings.algorithms.value) {
+            Ok(algorithms) => algorithms,
             Err(error) => {
-                let message = format!("--algorithms: {error}");
+                let label = settings.label("algorithms", settings.algorithms.source);
+                let message = format!("{label}: {error}");
                 eprintln_unless_quiet(verbosity, &message);
                 let envelope =
                     view::caller_error("algorithms_invalid", message, Some(&input_origin))
                         .with_warnings(warnings);
                 return emit(&envelope, format, verbosity);
             }
-        },
+        }
+    } else {
+        None
     };
     // No flag changes a limit until milestone 3's configuration file
     // (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-18).
@@ -106,7 +124,7 @@ fn main() -> ExitCode {
         .key_set
         .as_deref()
         .filter(|_| operation == Operation::Verify);
-    let checks = key_set_checks(cli.options.key_set_checks);
+    let checks = key_set_checks(settings.key_set_checks.value);
     let key_set = match key_set_path {
         None => None,
         Some(path) => match read_key_set(path, &limits, checks) {

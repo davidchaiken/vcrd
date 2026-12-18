@@ -7,9 +7,25 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+/// The highest `--verbosity`.
+pub const MAX_VERBOSITY: u8 = 3;
+
+/// The highest `--unsafe` level.
+pub const MAX_UNSAFE: u8 = 2;
+
+/// The `--algorithms` value that stands, alone, for every algorithm vcrd supports, as no
+/// allowlist does (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-17).
+pub const ALL_ALGORITHMS: &str = "all";
+
 /// Parse, inspect and verify verifiable credentials.
 ///
 /// With no subcommand, runs `inspect`. With no file, reads standard input.
+///
+/// A setting comes from its flag, else from its environment variable, `VCRD_` and the
+/// flag's name in upper snake case, else from the configuration file, under the flag's
+/// name without `--`, else from its default. The file is `--config`'s, else
+/// `VCRD_CONFIG`'s, else `$XDG_CONFIG_HOME/vcrd/config.toml` or
+/// `$HOME/.config/vcrd/config.toml`. `--now` and `--key-set` are flags only.
 #[derive(Debug, Parser)]
 #[command(name = "vcrd", version, args_conflicts_with_subcommands = true)]
 pub struct Cli {
@@ -35,30 +51,38 @@ pub enum Command {
     },
 }
 
+// The options. Each one the environment or the configuration file may also give is
+// resolved in `settings`, which tells a flag given from a default clap filled in by
+// `ArgMatches::value_source`, so the ids it names are these fields' names. (A doc
+// comment here would become help text.)
 #[derive(Debug, Args)]
 pub struct Options {
-    /// Output format.
+    /// Output format. Also `VCRD_FORMAT`, or `format` in the configuration file.
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
     /// Evaluate validity periods at this RFC 3339 date-time instead of the system clock.
+    /// A flag only: never from the environment or the configuration file.
     #[arg(long, global = true, value_name = "DATE-TIME", value_parser = rfc3339)]
     pub now: Option<OffsetDateTime>,
-    /// Tolerance applied to validity periods.
+    /// Tolerance applied to validity periods. Also `VCRD_CLOCK_SKEW`, or `clock-skew` in
+    /// the configuration file.
     #[arg(long, global = true, value_name = "SECONDS", default_value_t = 0)]
     pub clock_skew: u64,
     /// Detail in `text` and `plain` output, 0 to 3; JSON is always complete. At 0
-    /// nothing is printed in any format and the exit code is the whole answer.
+    /// nothing is printed in any format and the exit code is the whole answer. Also
+    /// `VCRD_VERBOSITY`, or `verbosity` in the configuration file.
     #[arg(
         long,
         global = true,
         default_value_t = 1,
-        value_parser = clap::value_parser!(u8).range(0..=3)
+        value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_VERBOSITY))
     )]
     pub verbosity: u8,
     /// Show masked values in cleartext: 1, or the flag alone, shows every claim; 2
     /// also shows cryptographic secrets, such as a private key the credential carries.
     /// The level is written `--unsafe=2` or `--unsafe 2`. A warning says so, on standard
-    /// error and in the result.
+    /// error and in the result. Also `VCRD_UNSAFE`, or `unsafe` in the configuration
+    /// file.
     #[arg(
         long = "unsafe",
         global = true,
@@ -67,15 +91,20 @@ pub struct Options {
         require_equals = true,
         default_value_t = 0,
         default_missing_value = "1",
-        value_parser = clap::value_parser!(u8).range(0..=2)
+        value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_UNSAFE))
     )]
     pub unsafe_level: u8,
     /// Let a key the credential carries about its own proof decide the outcome when
     /// there is neither an issuer key nor a key provided in a key set. Such a key is
     /// bound to nothing: a correct proof shows only that the signer holds its private
-    /// key.
-    #[arg(long, global = true)]
+    /// key. Also `VCRD_ALLOW_EMBEDDED_KEY=true`, or `allow-embedded-key = true` in the
+    /// configuration file.
+    #[arg(long, global = true, overrides_with = "no_allow_embedded_key")]
     pub allow_embedded_key: bool,
+    /// Do not let an embedded key decide, whatever the environment or the configuration
+    /// file says. Of this flag and `--allow-embedded-key`, the later decides.
+    #[arg(long, global = true, overrides_with = "allow_embedded_key")]
+    pub no_allow_embedded_key: bool,
     /// A JWK Set (RFC 7517 §5) of keys provided in the specified file, read by verify.
     /// The set is unordered. The key used to decide correctness is the key of the
     /// eligible member whose proof is correct, and it must be the issuer key when vcrd
@@ -87,7 +116,8 @@ pub struct Options {
     /// with a member RFC 7517 §5 says to ignore, a member with private parameters, or one
     /// `kid` on two different keys of one key type, and makes a member not eligible when
     /// its `kid` is not the header's or its `alg` names the algorithm by its other name.
-    /// `lenient` reports each as a warning and uses the rest of the set.
+    /// `lenient` reports each as a warning and uses the rest of the set. Also
+    /// `VCRD_KEY_SET_CHECKS`, or `key-set-checks` in the configuration file.
     #[arg(
         long,
         global = true,
@@ -97,15 +127,32 @@ pub struct Options {
     )]
     pub key_set_checks: KeySetChecks,
     /// Let a key from the key set decide in place of the issuer key when the two differ.
-    /// A warning names the issuer key and its proof's result.
-    #[arg(long, global = true)]
+    /// A warning names the issuer key and its proof's result. Also
+    /// `VCRD_ALLOW_KEY_OVERRIDE=true`, or `allow-key-override = true` in the
+    /// configuration file.
+    #[arg(long, global = true, overrides_with = "no_allow_key_override")]
     pub allow_key_override: bool,
+    /// Do not let a key from the key set decide in place of the issuer key, whatever the
+    /// environment or the configuration file says. Of this flag and
+    /// `--allow-key-override`, the later decides.
+    #[arg(long, global = true, overrides_with = "allow_key_override")]
+    pub no_allow_key_override: bool,
     /// The algorithms verify may accept, comma-separated or repeated: IANA's names for
     /// JWS algorithms, which are case-sensitive. A credential whose algorithm is not
-    /// among them is rejected by policy, and no proof is made with it. Without the flag,
-    /// every algorithm vcrd supports is accepted. `none` is never accepted.
+    /// among them is rejected by policy, and no proof is made with it. `all`, alone, or
+    /// no list from any source, accepts every algorithm vcrd supports. `none` is never
+    /// accepted. Also `VCRD_ALGORITHMS`, comma-separated, or `algorithms` in the
+    /// configuration file, an array of names or `"all"`.
     #[arg(long, global = true, value_name = "NAMES", value_delimiter = ',')]
     pub algorithms: Option<Vec<String>>,
+    /// The configuration file to read, in place of `VCRD_CONFIG`'s or the one at the
+    /// default location, `$XDG_CONFIG_HOME/vcrd/config.toml` or
+    /// `$HOME/.config/vcrd/config.toml`.
+    #[arg(long, global = true, value_name = "FILE", overrides_with = "no_config")]
+    pub config: Option<PathBuf>,
+    /// Read no configuration file. Of this flag and `--config`, the later decides.
+    #[arg(long, global = true, overrides_with = "config")]
+    pub no_config: bool,
 }
 
 /// The values of `--key-set-checks`.
@@ -186,7 +233,7 @@ pub fn prescan(args: &[OsString]) -> (OutputFormat, u8) {
         .unwrap_or_default();
     let verbosity = last_value(args, "verbosity")
         .and_then(|v| v.parse().ok())
-        .filter(|v| *v <= 3)
+        .filter(|v| *v <= MAX_VERBOSITY)
         .unwrap_or(1);
     (format, verbosity)
 }

@@ -62,6 +62,10 @@ sha2 = "0.11"
 # `macros`, and no `assert` test helpers.
 tabled = { version = "0.22", default-features = false, features = ["std"] }
 time = { version = "0.3", features = ["parsing", "formatting"] }
+# The configuration file (REQUIREMENTS §8; DEVELOPMENT-PLAN.md, milestone 3, decided
+# 2026-12-17). `parse` and `serde` only: no writer (`display`), and without `unbounded`
+# the parser keeps its recursion limit.
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 unsigned-varint = "0.8"
 # URLs as VCDM 2.0 defines them, by the WHATWG URL Standard.
 url = "2.5"
