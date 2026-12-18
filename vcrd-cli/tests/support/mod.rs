@@ -84,6 +84,31 @@ pub fn config_file(name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
     path
 }
 
+/// The JSON result without `settings`, for comparing runs whose settings differ by
+/// design and whose results should not: `settings` reports each run's own
+/// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-17).
+pub fn without_settings(stdout: &[u8]) -> Value {
+    let mut out: Value = serde_json::from_slice(stdout).unwrap();
+    if let Some(members) = out.as_object_mut() {
+        members.remove("settings");
+    }
+    out
+}
+
+/// What stdout holds: nothing, JSON, `plain`'s lines, or `text`'s tables.
+pub fn shape(output: &std::process::Output) -> &'static str {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if stdout.is_empty() {
+        "nothing"
+    } else if stdout.starts_with('{') {
+        "json"
+    } else if stdout.starts_with("status: ") {
+        "plain"
+    } else {
+        "text"
+    }
+}
+
 /// Base64url without padding (RFC 7515 §2), decoded.
 pub fn b64_decode(text: &str) -> Vec<u8> {
     use base64::Engine as _;

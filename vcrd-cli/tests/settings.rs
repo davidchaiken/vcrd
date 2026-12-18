@@ -8,10 +8,10 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use helpers::{
-    Setting, Value, after_valid_until, check, config_home, passed, shape, strings, with_key_set,
+    Setting, Value, after_valid_until, check, config_home, passed, strings, with_key_set,
 };
 use serde_json::Value as Json;
-use support::{EXAMPLE, NOW, config_file, fixture, json, vcrd};
+use support::{EXAMPLE, NOW, config_file, fixture, json, shape, vcrd};
 use vcrd_core::AlgorithmAllowlist;
 
 #[test]
@@ -700,20 +700,6 @@ mod helpers {
             "--now".to_owned(),
             NOW.to_owned(),
         ]
-    }
-
-    /// What stdout holds: nothing, JSON, `plain`'s lines, or `text`'s tables.
-    pub fn shape(output: &Output) -> &'static str {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.is_empty() {
-            "nothing"
-        } else if stdout.starts_with('{') {
-            "json"
-        } else if stdout.starts_with("status: ") {
-            "plain"
-        } else {
-            "text"
-        }
     }
 
     /// 1 when vcrd exited 0.

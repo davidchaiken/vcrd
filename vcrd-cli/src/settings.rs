@@ -15,7 +15,10 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use vcrd_core::AlgorithmAllowlist;
 
-use crate::args::{ALL_ALGORITHMS, KeySetChecks, MAX_UNSAFE, MAX_VERBOSITY, Options, OutputFormat};
+use crate::args::{
+    ALL_ALGORITHMS, ConfigFlag, DEFAULT_VERBOSITY, KeySetChecks, MAX_UNSAFE, MAX_VERBOSITY,
+    Options, OutputFlags, OutputFormat,
+};
 
 /// The most bytes a configuration file may hold, far more than its settings fill. Not a
 /// `Limits` field: the file cannot set the limit on its own size.
@@ -41,9 +44,7 @@ pub struct Setting<T> {
 /// flags only (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-17).
 #[derive(Debug)]
 pub struct Settings {
-    /// The configuration file read: as `--config` or `VCRD_CONFIG` names it, never made
-    /// absolute, or the default location. None when no file was read.
-    pub file: Option<PathBuf>,
+    pub file: ConfigFile,
     pub format: Setting<OutputFormat>,
     pub verbosity: Setting<u8>,
     pub clock_skew: Setting<u64>,
@@ -56,16 +57,140 @@ pub struct Settings {
     pub algorithms: Setting<Vec<String>>,
 }
 
+/// The configuration file, as far as vcrd looked for it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigFile {
+    /// Read: as `--config` or `VCRD_CONFIG` names it, never made absolute, or at the
+    /// default location.
+    Read(PathBuf),
+    /// No file at the default location.
+    NoneAt(PathBuf),
+    /// `--no-config`.
+    NoConfig,
+    /// None named, and no default location on this OS.
+    NoDefault,
+}
+
 impl Settings {
-    /// A setting's source as a message names it: the flag, the variable, or the file and
-    /// the key. A default is named as its flag.
+    /// The configuration file read, if one was.
+    pub fn file_read(&self) -> Option<&Path> {
+        match &self.file {
+            ConfigFile::Read(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// A setting's source as an error message names it: the flag, the variable, or the
+    /// file and the key. A default is named as its flag.
     pub fn label(&self, key: &str, source: Source) -> String {
-        match (source, &self.file) {
+        match (source, self.file_read()) {
             (Source::Environment, _) => variable(key),
             (Source::File, Some(file)) => format!("{}: {key}", file.display()),
             _ => format!("--{key}"),
         }
     }
+
+    /// The source of a setting the environment or the file gives, as a warning names it;
+    /// none for the flag or the default.
+    pub fn origin(&self, key: &str, source: Source) -> Option<String> {
+        match (source, self.file_read()) {
+            (Source::Environment, _) => Some(format!("the environment variable {}", variable(key))),
+            (Source::File, Some(file)) => {
+                Some(format!("the configuration file {}", file.display()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What `--verbosity` 2 adds on standard error: the configuration file read, or where
+    /// none was found; and what 3 adds: each setting as its flag would give it, and its
+    /// source.
+    pub fn diagnostics(&self) -> Vec<String> {
+        let level = self.verbosity.value;
+        let mut lines = Vec::new();
+        if level < 2 {
+            return lines;
+        }
+        lines.push(match &self.file {
+            ConfigFile::Read(path) => format!("configuration file: {}", path.display()),
+            ConfigFile::NoneAt(path) => format!("configuration file: none at {}", path.display()),
+            ConfigFile::NoConfig => "configuration file: none, for --no-config".to_owned(),
+            ConfigFile::NoDefault => {
+                "configuration file: none, with no default location on this system".to_owned()
+            }
+        });
+        if level < 3 {
+            return lines;
+        }
+        let switch = |key: &str, on: bool| {
+            if on {
+                format!("--{key}")
+            } else {
+                format!("--no-{key}")
+            }
+        };
+        let each = [
+            (
+                "format",
+                format!("--format {}", name(&self.format.value)),
+                self.format.source,
+            ),
+            (
+                "verbosity",
+                format!("--verbosity {}", self.verbosity.value),
+                self.verbosity.source,
+            ),
+            (
+                "clock-skew",
+                format!("--clock-skew {}", self.clock_skew.value),
+                self.clock_skew.source,
+            ),
+            (
+                "unsafe",
+                format!("--unsafe={}", self.unsafe_level.value),
+                self.unsafe_level.source,
+            ),
+            (
+                "allow-embedded-key",
+                switch("allow-embedded-key", self.allow_embedded_key.value),
+                self.allow_embedded_key.source,
+            ),
+            (
+                "allow-key-override",
+                switch("allow-key-override", self.allow_key_override.value),
+                self.allow_key_override.source,
+            ),
+            (
+                "key-set-checks",
+                format!("--key-set-checks {}", name(&self.key_set_checks.value)),
+                self.key_set_checks.source,
+            ),
+            (
+                "algorithms",
+                format!("--algorithms {}", self.algorithms.value.join(",")),
+                self.algorithms.source,
+            ),
+        ];
+        for (key, flag, source) in each {
+            let from = match (source, self.file_read()) {
+                (Source::Flag, _) => "from the command line".to_owned(),
+                (Source::Environment, _) => format!("from {}", variable(key)),
+                (Source::File, Some(file)) => format!("from {}", file.display()),
+                (Source::File, None) => "from the configuration file".to_owned(),
+                (Source::Default, _) => "the default".to_owned(),
+            };
+            lines.push(format!("{flag}, {from}"));
+        }
+        lines
+    }
+}
+
+/// A `ValueEnum`'s name, as its flag takes it.
+pub fn name<T: ValueEnum>(value: &T) -> String {
+    value
+        .to_possible_value()
+        .map(|value| value.get_name().to_owned())
+        .unwrap_or_default()
 }
 
 /// A caller error: an environment variable or a configuration file vcrd cannot use.
@@ -93,6 +218,7 @@ pub fn resolve(
     home: Option<PathBuf>,
 ) -> Result<Settings, SettingsError> {
     let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    let flags = command_line_flags(options, matches);
     let from_env = Variables { env };
     let format = from_env.read("format", Named::<OutputFormat>::KIND)?;
     let verbosity = from_env.read("verbosity", Level(MAX_VERBOSITY))?;
@@ -103,24 +229,23 @@ pub fn resolve(
     let key_set_checks = from_env.read("key-set-checks", Named::<KeySetChecks>::KIND)?;
     let algorithms = from_env.read("algorithms", Names)?;
 
-    let (file, in_file) = match location(options, env, home) {
-        None => (None, FileSettings::default()),
-        Some((path, named)) => match read(&path, named)? {
-            None => (None, FileSettings::default()),
-            Some(in_file) => (Some(path), in_file),
+    let (file, in_file) = match location(flags.config.as_ref(), env, home) {
+        Lookup::Nowhere(file) => (file, FileSettings::default()),
+        Lookup::At { path, named } => match read(&path, named)? {
+            None => (ConfigFile::NoneAt(path), FileSettings::default()),
+            Some(bytes) => {
+                let in_file =
+                    toml::from_slice(&bytes).map_err(|error| invalid(&path, &bytes, &error))?;
+                (ConfigFile::Read(path), in_file)
+            }
         },
     };
 
     Ok(Settings {
         file,
-        format: pick(
-            given("format").then_some(options.format),
-            format,
-            in_file.format,
-            options.format,
-        ),
+        format: pick(flags.format, format, in_file.format, options.format),
         verbosity: pick(
-            given("verbosity").then_some(options.verbosity),
+            flags.verbosity,
             verbosity,
             in_file.verbosity,
             options.verbosity,
@@ -164,6 +289,61 @@ pub fn resolve(
             vec![ALL_ALGORITHMS.to_owned()],
         ),
     })
+}
+
+/// The output flags the command line gives: each only when it was given, not where clap
+/// filled in its default.
+pub fn command_line_flags(options: &Options, matches: &ArgMatches) -> OutputFlags {
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    OutputFlags {
+        format: given("format").then_some(options.format),
+        verbosity: given("verbosity").then_some(options.verbosity),
+        config: if options.no_config {
+            Some(ConfigFlag::None)
+        } else {
+            options.config.clone().map(ConfigFlag::File)
+        },
+    }
+}
+
+/// The format and verbosity of a caller error found before every setting is known: from
+/// each source that can still be read, in the order of precedence. A variable or a file
+/// vcrd cannot use is passed over, but a file whose TOML parses still gives its `format`
+/// and `verbosity` when another of its keys is bad. So an agent whose file asks for JSON
+/// gets its errors in JSON too.
+pub fn error_output(
+    flags: &OutputFlags,
+    env: Environment<'_>,
+    home: Option<PathBuf>,
+) -> (OutputFormat, u8) {
+    let variables = Variables { env };
+    let format = flags.format.or_else(|| {
+        variables
+            .read("format", Named::<OutputFormat>::KIND)
+            .ok()
+            .flatten()
+    });
+    let verbosity = flags.verbosity.or_else(|| {
+        variables
+            .read("verbosity", Level(MAX_VERBOSITY))
+            .ok()
+            .flatten()
+    });
+    let in_file = match (format, verbosity) {
+        (Some(_), Some(_)) => OutputInFile::default(),
+        _ => match location(flags.config.as_ref(), env, home) {
+            Lookup::At { path, named } => read(&path, named)
+                .ok()
+                .flatten()
+                .and_then(|bytes| toml::from_slice(&bytes).ok())
+                .unwrap_or_default(),
+            Lookup::Nowhere(_) => OutputInFile::default(),
+        },
+    };
+    (
+        format.or(in_file.format).unwrap_or_default(),
+        verbosity.or(in_file.verbosity).unwrap_or(DEFAULT_VERBOSITY),
+    )
 }
 
 /// The first source that gives the setting, else the default.
@@ -432,24 +612,57 @@ fn file_algorithms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>
     in_file(d, "algorithms", Names)
 }
 
-/// The file to read, and whether it was named, so that it must exist: `--config`'s,
-/// else `VCRD_CONFIG`'s, else the default location's. None for `--no-config`, or with no
-/// default location.
-fn location(
-    options: &Options,
-    env: Environment<'_>,
-    home: Option<PathBuf>,
-) -> Option<(PathBuf, bool)> {
-    if options.no_config {
-        return None;
-    }
-    if let Some(path) = &options.config {
-        return Some((path.clone(), true));
+/// The file's `format` and `verbosity` alone, for a caller error's output: other keys are
+/// ignored, and a bad value is none.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct OutputInFile {
+    #[serde(deserialize_with = "lenient_format")]
+    format: Option<OutputFormat>,
+    #[serde(deserialize_with = "lenient_verbosity")]
+    verbosity: Option<u8>,
+}
+
+fn lenient_format<'de, D: Deserializer<'de>>(d: D) -> Result<Option<OutputFormat>, D::Error> {
+    toml::Value::deserialize(d).map(|value| Named::<OutputFormat>::KIND.parse_toml(&value))
+}
+
+fn lenient_verbosity<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    toml::Value::deserialize(d).map(|value| Level(MAX_VERBOSITY).parse_toml(&value))
+}
+
+/// Where to look for the configuration file.
+enum Lookup {
+    /// At this path: named by `--config` or `VCRD_CONFIG`, so that it must exist, or the
+    /// default location.
+    At { path: PathBuf, named: bool },
+    /// Nowhere: `--no-config`, or no default location.
+    Nowhere(ConfigFile),
+}
+
+/// `--config`'s file or `--no-config`, whichever came later; else `VCRD_CONFIG`'s file;
+/// else the default location.
+fn location(config: Option<&ConfigFlag>, env: Environment<'_>, home: Option<PathBuf>) -> Lookup {
+    match config {
+        Some(ConfigFlag::None) => return Lookup::Nowhere(ConfigFile::NoConfig),
+        Some(ConfigFlag::File(path)) => {
+            return Lookup::At {
+                path: path.clone(),
+                named: true,
+            };
+        }
+        None => {}
     }
     if let Some(path) = env("VCRD_CONFIG").filter(|path| !path.is_empty()) {
-        return Some((PathBuf::from(path), true));
+        return Lookup::At {
+            path: PathBuf::from(path),
+            named: true,
+        };
     }
-    default_location(env("XDG_CONFIG_HOME"), home).map(|path| (path, false))
+    match default_location(env("XDG_CONFIG_HOME"), home) {
+        Some(path) => Lookup::At { path, named: false },
+        None => Lookup::Nowhere(ConfigFile::NoDefault),
+    }
 }
 
 /// `$XDG_CONFIG_HOME/vcrd/config.toml`, or `$HOME/.config/vcrd/config.toml` when
@@ -470,10 +683,9 @@ fn default_location(xdg_config_home: Option<OsString>, home: Option<PathBuf>) ->
     Some(base.join("vcrd").join("config.toml"))
 }
 
-/// Reads and parses the file, stopping one byte past its size limit, as for the
-/// credential. A file missing from the default location is no file; one that was named
-/// must exist.
-fn read(path: &Path, named: bool) -> Result<Option<FileSettings>, SettingsError> {
+/// Reads the file, stopping one byte past its size limit, as for the credential. A file
+/// missing from the default location is none; one that was named must exist.
+fn read(path: &Path, named: bool) -> Result<Option<Vec<u8>>, SettingsError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if !named && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -495,9 +707,7 @@ fn read(path: &Path, named: bool) -> Result<Option<FileSettings>, SettingsError>
             ),
         });
     }
-    toml::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| invalid(path, &bytes, &error))
+    Ok(Some(bytes))
 }
 
 fn unreadable(path: &Path, error: &std::io::Error) -> SettingsError {

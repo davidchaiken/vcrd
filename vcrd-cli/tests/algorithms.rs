@@ -226,9 +226,9 @@ fn the_exit_criteria_cases() {
 /// every committed credential (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-28):
 ///
 /// - The algorithms vcrd supports, as the list, give the output of no list, byte for
-///   byte, since without a list every supported algorithm is allowed. Not for a
-///   credential whose algorithm vcrd does not support: no list refuses nothing by
-///   policy, and a list refuses what it does not name.
+///   byte but for `settings`, since without a list every supported algorithm is allowed.
+///   Not for a credential whose algorithm vcrd does not support: no list refuses nothing
+///   by policy, and a list refuses what it does not name.
 /// - The names in another order, and repeated, change only the order of a refusal's
 ///   `allowed`, which is the caller's.
 /// - A name added to a list that already allows the credential's algorithm changes
@@ -254,7 +254,8 @@ fn equivalent_lists_give_the_same_output() {
                 command.args(["--algorithms", list]);
             }
             let output = command.output().unwrap();
-            let stdout = String::from_utf8(output.stdout).unwrap();
+            // Less `settings`, which reports each run's own list.
+            let stdout = support::without_settings(&output.stdout).to_string();
             (output.status.code(), stdout)
         };
         let case = format!("{credential} {key_set:?}");

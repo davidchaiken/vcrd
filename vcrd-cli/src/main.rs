@@ -31,7 +31,8 @@ use vcrd_core::{
 };
 
 use args::{Cli, Operation, OutputFormat};
-use view::Envelope;
+use settings::Settings;
+use view::{Envelope, WarningView};
 
 fn main() -> ExitCode {
     let raw = args::normalize(std::env::args_os().collect());
@@ -59,37 +60,33 @@ fn main() -> ExitCode {
             path: None,
         },
     };
-    let settings = match settings::resolve(
-        &cli.options,
-        &matches,
-        &|name| std::env::var_os(name),
-        std::env::home_dir(),
-    ) {
-        Ok(settings) => settings,
-        Err(error) => {
-            // The command line's format and verbosity: they are all that is known.
-            let (format, verbosity) = (cli.options.format, cli.options.verbosity);
-            eprintln_unless_quiet(verbosity, &error.message);
-            let envelope = view::caller_error(error.code, error.message, Some(&input_origin));
-            return emit(&envelope, format, verbosity);
-        }
-    };
+    let settings =
+        match settings::resolve(&cli.options, &matches, &environment, std::env::home_dir()) {
+            Ok(settings) => settings,
+            Err(error) => {
+                let (format, verbosity) = settings::error_output(
+                    &settings::command_line_flags(&cli.options, &matches),
+                    &environment,
+                    std::env::home_dir(),
+                );
+                eprintln_unless_quiet(verbosity, &error.message);
+                let envelope = view::caller_error(error.code, error.message, Some(&input_origin));
+                return emit(&envelope, format, verbosity);
+            }
+        };
     let format = settings.format.value;
     let verbosity = settings.verbosity.value;
     let unsafe_level = settings.unsafe_level.value;
+    for line in settings.diagnostics() {
+        eprintln!("vcrd: {line}");
+    }
 
     let designations = match unsafe_level {
         0 => Designations::mask_claims(),
         1 => Designations::show_claims(),
         _ => Designations::show_claims_and_secrets(),
     };
-    // At --verbosity 0 nothing is printed, so nothing is unmasked and there is
-    // nothing to warn of. Neither level changes the exit code.
-    let warnings = if unsafe_level > 0 && verbosity > 0 {
-        vec![view::unsafe_warning(unsafe_level)]
-    } else {
-        Vec::new()
-    };
+    let warnings = opt_in_warnings(&settings, operation);
     for warning in &warnings {
         eprintln!("vcrd: WARNING: {}", warning.message);
     }
@@ -110,7 +107,8 @@ fn main() -> ExitCode {
                 eprintln_unless_quiet(verbosity, &message);
                 let envelope =
                     view::caller_error("algorithms_invalid", message, Some(&input_origin))
-                        .with_warnings(warnings);
+                        .with_warnings(warnings)
+                        .with_settings(&settings);
                 return emit(&envelope, format, verbosity);
             }
         }
@@ -134,8 +132,9 @@ fn main() -> ExitCode {
             Ok(key_set) => Some(key_set.with_origin(file_origin(path))),
             Err((code, message)) => {
                 eprintln_unless_quiet(verbosity, &message);
-                let envelope =
-                    view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
+                let envelope = view::caller_error(code, message, Some(&input_origin))
+                    .with_warnings(warnings)
+                    .with_settings(&settings);
                 return emit(&envelope, format, verbosity);
             }
         },
@@ -161,8 +160,9 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err((code, message)) => {
             eprintln_unless_quiet(verbosity, &message);
-            let envelope =
-                view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
+            let envelope = view::caller_error(code, message, Some(&input_origin))
+                .with_warnings(warnings)
+                .with_settings(&settings);
             return emit(&envelope, format, verbosity);
         }
     };
@@ -173,10 +173,57 @@ fn main() -> ExitCode {
         Operation::Verify => vcrd_core::verify(&bytes, &ctx, &registry),
     };
     emit(
-        &view::envelope(&report, &ctx, input.size).with_warnings(warnings),
+        &view::envelope(&report, &ctx, input.size)
+            .with_warnings(warnings)
+            .with_settings(&settings),
         format,
         verbosity,
     )
+}
+
+/// The process's environment, as `settings` reads it.
+fn environment(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+/// The opt-ins' warnings: for each one the environment or the configuration file sets,
+/// one naming its source (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-12), and
+/// `--unsafe`'s own. At `--verbosity 0` nothing is printed, so nothing is unmasked and
+/// there is nothing to warn of; the level changes no exit code.
+fn opt_in_warnings(settings: &Settings, operation: Operation) -> Vec<WarningView> {
+    let mut warnings = Vec::new();
+    if settings.verbosity.value == 0 {
+        return warnings;
+    }
+    let standing = |key: &str, source, flag: &str| {
+        settings
+            .origin(key, source)
+            .map(|origin| view::standing_opt_in(flag, &origin))
+    };
+    let level = settings.unsafe_level.value;
+    if level > 0 {
+        let flag = format!("--unsafe={level}");
+        warnings.extend(standing("unsafe", settings.unsafe_level.source, &flag));
+        warnings.push(view::unsafe_warning(level));
+    }
+    // Read by verify alone, as the key options are.
+    if operation == Operation::Verify {
+        if settings.allow_embedded_key.value {
+            warnings.extend(standing(
+                "allow-embedded-key",
+                settings.allow_embedded_key.source,
+                "--allow-embedded-key",
+            ));
+        }
+        if settings.allow_key_override.value {
+            warnings.extend(standing(
+                "allow-key-override",
+                settings.allow_key_override.source,
+                "--allow-key-override",
+            ));
+        }
+    }
+    warnings
 }
 
 /// `--help` and `--version` are answered as clap renders them, and exit 0. Any other
@@ -192,7 +239,8 @@ fn usage_error(error: &clap::Error, raw: &[OsString]) -> ExitCode {
             Err(_) => ExitCode::from(exit::CALLER_ERROR),
         };
     }
-    let (format, verbosity) = args::prescan(raw);
+    let (format, verbosity) =
+        settings::error_output(&args::prescan(raw), &environment, std::env::home_dir());
     let message = error.render().to_string();
     eprintln_unless_quiet(verbosity, message.trim_end());
     // A command line not understood names no input.

@@ -11,6 +11,9 @@ use time::format_description::well_known::Rfc3339;
 /// The highest `--verbosity`.
 pub const MAX_VERBOSITY: u8 = 3;
 
+/// `--verbosity` when no source gives it.
+pub const DEFAULT_VERBOSITY: u8 = 1;
+
 /// The highest `--unsafe` level.
 pub const MAX_UNSAFE: u8 = 2;
 
@@ -84,7 +87,7 @@ pub struct Options {
     #[arg(
         long,
         global = true,
-        default_value_t = 1,
+        default_value_t = DEFAULT_VERBOSITY,
         value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_VERBOSITY))
     )]
     pub verbosity: u8,
@@ -249,18 +252,49 @@ pub fn normalize(args: Vec<OsString>) -> Vec<OsString> {
     out
 }
 
-/// The output format and verbosity a command line asks for, read without clap. Used
-/// only when clap has rejected the command line, so that the error is still reported
-/// in the format asked for. Unreadable values fall back to the defaults.
-pub fn prescan(args: &[OsString]) -> (OutputFormat, u8) {
-    let format = last_value(args, "format")
-        .and_then(|v| OutputFormat::from_str(&v, false).ok())
-        .unwrap_or_default();
-    let verbosity = last_value(args, "verbosity")
-        .and_then(|v| v.parse().ok())
-        .filter(|v| *v <= MAX_VERBOSITY)
-        .unwrap_or(1);
-    (format, verbosity)
+/// What the command line says of the configuration file: `--config FILE` or
+/// `--no-config`, whichever came later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigFlag {
+    File(PathBuf),
+    None,
+}
+
+/// What the command line gives of the settings that decide how a caller error is
+/// printed, and of the file that may give the rest. Each is `None` when the command line
+/// does not give it, or gives a value its flag would not take.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputFlags {
+    pub format: Option<OutputFormat>,
+    pub verbosity: Option<u8>,
+    pub config: Option<ConfigFlag>,
+}
+
+/// The output flags a command line gives, read without clap. Used only when clap has
+/// rejected the command line, so that the error is still reported as asked for.
+pub fn prescan(args: &[OsString]) -> OutputFlags {
+    let mut flags = OutputFlags {
+        format: last_value(args, "format").and_then(|v| OutputFormat::from_str(&v, false).ok()),
+        verbosity: last_value(args, "verbosity")
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v <= MAX_VERBOSITY),
+        config: None,
+    };
+    let mut args = args.iter().skip(1).filter_map(|a| a.to_str());
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        } else if arg == "--no-config" {
+            flags.config = Some(ConfigFlag::None);
+        } else if arg == "--config" {
+            flags.config = args
+                .next()
+                .map(|file| ConfigFlag::File(PathBuf::from(file)));
+        } else if let Some(file) = arg.strip_prefix("--config=") {
+            flags.config = Some(ConfigFlag::File(PathBuf::from(file)));
+        }
+    }
+    flags
 }
 
 /// The last value given as `--name value` or `--name=value`, before any `--`.
@@ -312,21 +346,50 @@ mod tests {
 
     #[test]
     fn prescan_reads_both_spellings_and_stops_at_double_dash() {
+        let flags = |format, verbosity, config| OutputFlags {
+            format,
+            verbosity,
+            config,
+        };
         assert_eq!(
             prescan(&args("vcrd --bogus --format json --verbosity 0")),
-            (OutputFormat::Json, 0)
+            flags(Some(OutputFormat::Json), Some(0), None)
         );
         assert_eq!(
             prescan(&args("vcrd --verbosity=2")),
-            (OutputFormat::Text, 2)
+            flags(None, Some(2), None)
         );
         assert_eq!(
             prescan(&args("vcrd -- --verbosity 0")),
-            (OutputFormat::Text, 1)
+            flags(None, None, None)
         );
+        // A value the flag would not take is no value.
         assert_eq!(
             prescan(&args("vcrd --verbosity 9 --format plain")),
-            (OutputFormat::Plain, 1)
+            flags(Some(OutputFormat::Plain), None, None)
         );
+    }
+
+    #[test]
+    fn prescan_takes_the_later_of_config_and_no_config() {
+        let config = |flags: OutputFlags| flags.config;
+        let file = |name: &str| Some(ConfigFlag::File(PathBuf::from(name)));
+        assert_eq!(
+            config(prescan(&args("vcrd --config a.toml"))),
+            file("a.toml")
+        );
+        assert_eq!(
+            config(prescan(&args("vcrd --config=a.toml"))),
+            file("a.toml")
+        );
+        assert_eq!(
+            config(prescan(&args("vcrd --config a.toml --no-config"))),
+            Some(ConfigFlag::None)
+        );
+        assert_eq!(
+            config(prescan(&args("vcrd --no-config --config b.toml"))),
+            file("b.toml")
+        );
+        assert_eq!(config(prescan(&args("vcrd -- --no-config"))), None);
     }
 }

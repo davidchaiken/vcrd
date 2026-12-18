@@ -36,10 +36,13 @@ fn vcrd_agrees_with_every_row_of_the_key_and_proof_table() {
                 check(row, opt_ins, output, &context);
                 continue;
             }
-            // The opt-in the rules make irrelevant to this row changes nothing.
+            // The opt-in the rules make irrelevant to this row changes nothing but
+            // `settings`, which reports it.
             let without = SETTINGS.iter().position(|&o| o == relevant).unwrap();
             assert!(
-                output.code == runs[without].code && output.stdout == runs[without].stdout,
+                output.code == runs[without].code
+                    && support::without_settings(&output.stdout)
+                        == support::without_settings(&runs[without].stdout),
                 "{context}\ndiffers from the run with opt-ins {relevant:?}: {}",
                 String::from_utf8_lossy(&runs[without].stdout)
             );

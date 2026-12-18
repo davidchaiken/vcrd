@@ -18,6 +18,8 @@ use vcrd_core::{
     Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
+use crate::settings::{self, Setting, Settings, Source};
+
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
 pub const SCHEMA_VERSION: u32 = 0;
 
@@ -35,6 +37,10 @@ pub struct Envelope {
     pub warnings: Vec<WarningView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorView>,
+    /// Each setting and its source, once the settings are known: absent when the
+    /// command line, the environment or the configuration file could not be used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsView>,
     #[serde(flatten)]
     pub result: ResultView,
 }
@@ -43,6 +49,72 @@ impl Envelope {
     pub fn with_warnings(mut self, warnings: Vec<WarningView>) -> Self {
         self.warnings = warnings;
         self
+    }
+
+    pub fn with_settings(mut self, settings: &Settings) -> Self {
+        self.settings = Some(settings_view(settings));
+        self
+    }
+}
+
+/// Each setting's value and where it came from, and the configuration file read
+/// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-17).
+#[derive(Debug, Serialize)]
+pub struct SettingsView {
+    /// The configuration file read; absent when none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub format: SettingView<String>,
+    pub verbosity: SettingView<u8>,
+    pub clock_skew: SettingView<u64>,
+    #[serde(rename = "unsafe")]
+    pub unsafe_level: SettingView<u8>,
+    pub allow_embedded_key: SettingView<bool>,
+    pub allow_key_override: SettingView<bool>,
+    pub key_set_checks: SettingView<String>,
+    /// The names as given: `["all"]` for every algorithm vcrd supports.
+    pub algorithms: SettingView<Vec<String>>,
+}
+
+/// A setting's value, and its source: `flag`, `environment`, `file` or `default`.
+#[derive(Debug, Serialize)]
+pub struct SettingView<T> {
+    pub value: T,
+    pub source: &'static str,
+}
+
+fn settings_view(settings: &Settings) -> SettingsView {
+    fn view<T, V>(setting: &Setting<T>, value: impl Fn(&T) -> V) -> SettingView<V> {
+        SettingView {
+            value: value(&setting.value),
+            source: match setting.source {
+                Source::Flag => "flag",
+                Source::Environment => "environment",
+                Source::File => "file",
+                Source::Default => "default",
+            },
+        }
+    }
+    SettingsView {
+        file: settings.file_read().map(|path| path.display().to_string()),
+        format: view(&settings.format, settings::name),
+        verbosity: view(&settings.verbosity, |level| *level),
+        clock_skew: view(&settings.clock_skew, |seconds| *seconds),
+        unsafe_level: view(&settings.unsafe_level, |level| *level),
+        allow_embedded_key: view(&settings.allow_embedded_key, |on| *on),
+        allow_key_override: view(&settings.allow_key_override, |on| *on),
+        key_set_checks: view(&settings.key_set_checks, settings::name),
+        algorithms: view(&settings.algorithms, Clone::clone),
+    }
+}
+
+/// The warning for an opt-in the environment or the configuration file sets, beside the
+/// warnings the opt-in gives itself (DEVELOPMENT-PLAN.md, milestone 3, decided
+/// 2026-12-12).
+pub fn standing_opt_in(flag: &str, origin: &str) -> WarningView {
+    WarningView {
+        code: "standing_opt_in",
+        message: format!("{flag} is set by {origin}, not on the command line."),
     }
 }
 
@@ -382,6 +454,7 @@ pub fn envelope(report: &Report, ctx: &Context, size: Option<u64>) -> Envelope {
         reveals,
         warnings: Vec::new(),
         error: None,
+        settings: None,
         result: result(report, rendered.as_ref(), size),
     }
 }
@@ -401,6 +474,7 @@ pub fn caller_error(code: &'static str, message: String, input: Option<&Origin>)
         reveals: Vec::new(),
         warnings: Vec::new(),
         error: Some(ErrorView { code, message }),
+        settings: None,
         result: ResultView {
             input: InputView::with_origin(input, 0),
             key_set: None,
