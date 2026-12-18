@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{ArgMatches, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -19,15 +20,24 @@ pub const ALL_ALGORITHMS: &str = "all";
 
 /// Parse, inspect and verify verifiable credentials.
 ///
-/// With no subcommand, runs `inspect`. With no file, reads standard input.
+/// With no subcommand, runs `inspect`. With no file, reads standard input. The options
+/// may come before the subcommand or after it; the file comes after it.
 ///
 /// A setting comes from its flag, else from its environment variable, `VCRD_` and the
 /// flag's name in upper snake case, else from the configuration file, under the flag's
 /// name without `--`, else from its default. The file is `--config`'s, else
 /// `VCRD_CONFIG`'s, else `$XDG_CONFIG_HOME/vcrd/config.toml` or
 /// `$HOME/.config/vcrd/config.toml`. `--now` and `--key-set` are flags only.
+//
+// The options are global (REQUIREMENTS §8), so clap takes them before the subcommand as
+// after it. Its own usage line would put the file before the subcommand, an order
+// `misplaced_file` refuses.
 #[derive(Debug, Parser)]
-#[command(name = "vcrd", version, args_conflicts_with_subcommands = true)]
+#[command(
+    name = "vcrd",
+    version,
+    override_usage = "vcrd [COMMAND] [OPTIONS] [FILE]"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -191,6 +201,21 @@ impl Cli {
             Some(Command::Inspect { file }) => (Operation::Inspect, file.as_ref()),
             Some(Command::Verify { file }) => (Operation::Verify, file.as_ref()),
         }
+    }
+
+    /// A file listed before the subcommand, as in `vcrd FILE verify`, is a usage error.
+    /// This confusing order causes clap to disassociate the file with the command, so that
+    /// the subcommand would read standard input.
+    pub fn misplaced_file(&self, matches: &ArgMatches) -> Option<clap::Error> {
+        let (subcommand, file) = (matches.subcommand_name()?, self.file.as_ref()?);
+        let file = file.display();
+        Some(Cli::command().error(
+            ErrorKind::ArgumentConflict,
+            format!(
+                "the file '{file}' comes before the subcommand '{subcommand}'; list it after \
+                 the subcommand, as in 'vcrd {subcommand} {file}'"
+            ),
+        ))
     }
 }
 

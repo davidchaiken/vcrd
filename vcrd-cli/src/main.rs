@@ -46,6 +46,9 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return usage_error(&error, &raw),
     };
+    if let Some(error) = cli.misplaced_file(&matches) {
+        return usage_error(&error, &raw);
+    }
     let (operation, file) = cli.operation();
     // The input as the command line names it, reported in every result from here on,
     // caller errors included (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
