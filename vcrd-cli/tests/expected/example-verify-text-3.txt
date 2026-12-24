@@ -67,3 +67,8 @@ Not evaluated
  context_resolution   | not_implemented
 
  Described in   docs/findings.md, section "Checks not evaluated"
+
+Configuration
+ Setting   | Value | Source
+-----------+-------+--------
+ verbosity | 3     | flag
