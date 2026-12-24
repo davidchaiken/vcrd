@@ -573,14 +573,22 @@ JSON output stays `serde_json`, independent of whatever renders `text`.
 **Configuration file** lets any of the above become a permanent default instead of a
 per-invocation flag — a human who always wants `--format json`, or who always works
 against `did:web`-resolving issuers and is tired of retyping `--allow-outbound-network`, sets it
-once. A single user-global TOML file (standard per-OS config directory, e.g. via the
-`directories` crate convention — no project-local/repo-local layer for now) holds
-defaults for `--format`, `--allow-outbound-network`, and `--allow-inbound-network`, the
-clock-skew tolerance applied to validity-period checks (zero by default), and per-path
-redaction designations (mask, show, or hash; see redaction above). Precedence is
+once. A single user-global TOML file (`vcrd/config.toml` under `$XDG_CONFIG_HOME`, or
+under `$HOME/.config`, on Linux and macOS alike — no project-local/repo-local layer for
+now) holds defaults for `--format`, `--verbosity`, `--allow-outbound-network`, and
+`--allow-inbound-network`, the clock-skew tolerance applied to validity-period checks
+(zero by default), the algorithm allowlist (§10), the key-set checks, the opt-ins such as
+`--unsafe`, and per-path redaction designations (mask, show, or hash; see redaction
+above). Precedence is
 flag > environment variable > config file > built-in default; for redaction
 designations it is resolved independently for each path, with masking as the built-in
-default. Parsing this file is a `vcrd-cli` concern, not a `vcrd-core` one — consistent
+default. A flag can state every value a setting takes, so that it can undo what the
+environment or the file sets. The clock (`--now`) is a flag only: fixed as a standing
+default, it would judge every validity period at that time. A key in the file that is no
+setting is an error, as an unknown flag is; an unknown `VCRD_` variable is ignored, since
+a script may have its own. When the environment or the file turns on an opt-in, a warning
+says so, and the result reports each value given with its source. `docs/configuration.md`
+lists the settings. Parsing this file is a `vcrd-cli` concern, not a `vcrd-core` one — consistent
 with core doing no ambient I/O or environment-variable reads of its own (§6, §11).
 
 **`clap`** (derive macros) handles argument parsing, `--help` generation, shell completion

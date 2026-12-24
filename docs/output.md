@@ -49,8 +49,8 @@ complete at levels 1 to 3.
 |---|---|
 | 0 | nothing, in any format, on either stream: the exit code is the whole answer. `--unsafe` has no effect, since nothing is shown. |
 | 1 | the status; the input; when verify read a key set, its path, members and checks; the credential's kind, issuer, types, and validity with its bounds; inspect's outcome, kinds of finding and what blocked it; when verify was requested, the same for verify, and each proof's suite, algorithm, outcome and own validity, and each of its keys (`key_provenance`): the kinds of key it is and where each came from, its proof's result, and why it is refused; the claims, masked; every error and warning, and how many `info` findings were left out; and the checks not evaluated |
-| 2 | everything except the credential's metadata. Level 1, plus: the exit code; the input's size and depth; the key set's size; the format and profile; the parse phase; each key's thumbprint and JWK; the header; and the `info` findings |
-| 3 | everything: level 2, plus the credential's metadata |
+| 2 | everything except the credential's metadata and the configuration. Level 1, plus: the exit code; the input's size and depth; the key set's size; the format and profile; the parse phase; each key's thumbprint and JWK; the header; and the `info` findings |
+| 3 | everything: level 2, plus the credential's metadata and the [configuration](#configuration) |
 
 An `info` finding never fails a phase, and one appears on most credentials in use today:
 `verify.algorithm_deprecated`, for the `EdDSA` that RFC 9864 deprecates. So level 1
@@ -76,7 +76,8 @@ the credential is current.
 
 At levels 1 to 3, a caller error's message is written to standard error as well as
 reported in the result. A parse failure is shown at level 1 by the later phases'
-`blocked_by`, which names parse.
+`blocked_by`, which names parse. From level 2, in every format, standard error also prints
+the configuration file read, or says where none was found.
 
 ## Masked values and `--unsafe`
 
@@ -96,6 +97,20 @@ result, so that a reader of standard output alone sees it too. In JSON it is an 
 `warnings`, `{code, message}` with code `unsafe`. `text` prints it in a Warnings table,
 and `plain` as `warnings[0]: code=unsafe message="…"`, both after the findings: in
 `text` and `plain` the first line is always the status.
+
+When an environment variable or the configuration file, rather than a flag, turns on
+`--unsafe`, or in verify `--allow-embedded-key` or `--allow-key-override`, a warning with
+code `standing_opt_in` shows the opt-in and where it was set. It comes before the opt-in's
+own warning:
+
+```bash
+VCRD_UNSAFE=1 vcrd inspect examples/ed25519.jwt --format json 2>/dev/null | jq -c '.warnings[]'
+```
+
+```json
+{"code":"standing_opt_in","message":"--unsafe=1 is set by the environment, not on the command line."}
+{"code":"unsafe","message":"--unsafe=1: claim values are printed in cleartext. Treat this output as sensitive."}
+```
 
 ## Values and their visibility
 
@@ -197,6 +212,28 @@ vcrd verify fixtures/alg-hs256.jwt --key-set fixtures/alg-hs256.jwks.json --form
 
 ```json
 {"path":"fixtures/alg-hs256.jwks.json","bytes":159,"members":1,"checks":"strict"}
+```
+
+## `configuration`
+
+The settings the run was given ([configuration.md](configuration.md)), once for the run.
+It is absent when the command line or the settings themselves are in error. `text` shows
+it as a table, and `plain` as lines under `configuration`, at level 3.
+
+| Key | Present | Value |
+|---|---|---|
+| `file` | when a configuration file was read | its path, as `--config` or `VCRD_CONFIG` gives it, or the default file's |
+| `values` | always | one member for each value given, named by its key in the file; a setting left at its default has none |
+
+Each member of `values` has a `value` and a `source`: `flag`, `environment` or `file`,
+whichever decided it. A `VCRD_` variable that names no setting is listed too.
+
+```bash
+VCRD_CLOCK_SKEW=60 vcrd verify examples/ed25519.jwt --no-config --format json | jq -c '.configuration'
+```
+
+```json
+{"values":{"clock_skew":{"value":60,"source":"environment"},"format":{"value":"json","source":"flag"}}}
 ```
 
 ## `phases`
@@ -713,6 +750,7 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `error.code` | The error |
 |---|---|
 | `usage` | The command line is invalid: an unknown flag, or a value a flag does not take. |
+| `config_invalid` | A setting from the environment or the configuration file cannot be used: the file cannot be read or is not TOML, it has an unknown key, or a value is not one the setting takes ([configuration.md](configuration.md)). |
 | `no_input` | No file was named and standard input is a terminal. |
 | `input_unreadable` | The credential's file, or standard input, cannot be read. |
 | `key_set_unreadable` | The file `--key-set` names cannot be read. |
@@ -720,7 +758,7 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
 | `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions. `--key-set-checks lenient` reports each as a warning instead. |
-| `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. |
+| `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. When the names came from the environment or the configuration file, the message says which. |
 
 The key set and `--algorithms` are read by verify alone; inspect ignores them, as it
 ignores the other key options.

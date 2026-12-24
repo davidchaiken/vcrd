@@ -484,6 +484,75 @@ fn an_unknown_key_in_the_file_is_a_caller_error() {
     }
 }
 
+/// docs/configuration.md's table of settings against vcrd: its keys are the ones the
+/// unknown-key error lists, each row's variable is its key's, and `--help` names each
+/// row's flag and variable. vcrd accepts its example file and uses each of its keys.
+#[test]
+fn the_configuration_guide_agrees_with_vcrd() {
+    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/configuration.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    // The text in backticks that starts each of a row's first three cells.
+    let rows: Vec<Vec<&str>> = guide
+        .lines()
+        .filter(|line| line.starts_with("| `--"))
+        .map(|line| {
+            line.split('|')
+                .skip(1)
+                .take(3)
+                .map(|cell| cell.split('`').nth(1).unwrap())
+                .collect()
+        })
+        .collect();
+
+    let unknown = config_file("guide-unknown.toml", "no_such_key = 1\n");
+    let out = json(
+        vcrd().args(["inspect", EXAMPLE, "--config"]).arg(&unknown),
+        1,
+    );
+    let message = out["error"]["message"].as_str().unwrap();
+    let accepted: Vec<&str> = message
+        .split_once("the keys are ")
+        .unwrap()
+        .1
+        .split(", ")
+        .collect();
+    let mut documented: Vec<&str> = rows.iter().map(|row| row[2]).collect();
+    documented.sort_unstable();
+    assert_eq!(documented, accepted);
+
+    let help = vcrd().arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    for row in &rows {
+        assert_eq!(row[1], format!("VCRD_{}", row[2].to_uppercase()));
+        assert!(help.contains(row[0]) && help.contains(row[1]), "{row:?}");
+    }
+
+    // The example file: vcrd accepts it, and reports each of its keys as set by the file.
+    // It asks for JSON itself, so no flag does.
+    let example = guide.split("```toml\n").nth(1).unwrap();
+    let example = example.split("```").next().unwrap();
+    let output = vcrd()
+        .args(["verify", EXAMPLE, "--now", NOW, "--config"])
+        .arg(config_file("guide-example.toml", example))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let out: Json = serde_json::from_slice(&output.stdout).unwrap();
+    let reported: Vec<&String> = out["configuration"]["values"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, value)| value["source"] == "file")
+        .map(|(key, _)| key)
+        .collect();
+    let mut written: Vec<&str> = example
+        .lines()
+        .map(|line| line.split(" = ").next().unwrap())
+        .collect();
+    written.sort_unstable();
+    assert_eq!(reported, written);
+}
+
 /// A `VCRD_` variable that names no setting is ignored: the environment is shared.
 #[test]
 fn an_unknown_variable_is_ignored() {

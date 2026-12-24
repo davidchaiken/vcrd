@@ -15,6 +15,8 @@ The result is printed as tables on standard output, with every claim value maske
 `--format json` prints the complete result as one JSON document, `--format plain` one
 line per item, and `--verbosity` from 0 to 3 chooses how much the tables show.
 [`docs/output.md`](docs/output.md) explains how to read each.
+[`docs/configuration.md`](docs/configuration.md) describes how to set these and other
+options in environment variables or a configuration file.
 
 The example is valid from 2026-01-01 to 2031-01-01. The command passes `--now` so that
 it gives the same answer on any date; without it, vcrd uses the system clock, and from
