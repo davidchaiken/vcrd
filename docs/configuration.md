@@ -29,7 +29,8 @@ this table and the example file below.
 
 - *Lists.* `VCRD_ALGORITHMS` is comma-separated, as the flag is. In the file, `algorithms`
   is an array, even for one name: `["all"]`.
-- *Booleans* may also be written `1`, `yes` or `on`, and `0`, `no` or `off`, in any case.
+- *Booleans* are best written `true` or `false`. Other values may work, depending on the
+  implementation of the config crate.
 - *The `--no-` flags* turn off an opt-in that a variable or the file turns on. They are
   flags only: in the file, write `allow_embedded_key = false`.
 - *An empty variable* is an unset one.
