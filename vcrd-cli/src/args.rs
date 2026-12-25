@@ -86,9 +86,10 @@ pub struct Options {
     /// Also `VCRD_CLOCK_SKEW`, or `clock_skew` in the configuration file.
     #[arg(long, global = true, value_name = "SECONDS")]
     pub clock_skew: Option<u64>,
-    /// Detail in `text` and `plain` output, 0 to 3; 1 by default. JSON is always
-    /// complete. At 0 nothing is printed in any format and the exit code is the whole
-    /// answer.
+    /// Level of detail in `text` and `plain` output, 0 to 3; 1 by default.
+    ///
+    /// JSON is always complete. At 0 nothing is printed in any format and the
+    /// exit code is the only result.
     ///
     /// Also `VCRD_VERBOSITY`, or `verbosity` in the configuration file.
     #[arg(
@@ -97,10 +98,12 @@ pub struct Options {
         value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_VERBOSITY))
     )]
     pub verbosity: Option<u8>,
-    /// Show masked values in cleartext: 1, or the flag alone, shows every claim; 2
-    /// also shows cryptographic secrets, such as a private key the credential carries;
-    /// 0, the default, shows neither. The level is written `--unsafe=2` or `--unsafe 2`.
-    /// A warning says so, on standard error and in the result.
+    /// Show masked values in cleartext; safe (0) by default.
+    ///
+    /// 1, or the flag alone, shows every claim; 2 also shows cryptographic secrets,
+    /// such as a private key the credential carries. The level is written `--unsafe=2`
+    /// or `--unsafe 2`. In unsafe mode, vcrd emits a warning on standard error and
+    /// in the result.
     ///
     /// Also `VCRD_UNSAFE`, or `unsafe` in the configuration file.
     #[arg(
@@ -113,6 +116,8 @@ pub struct Options {
         value_parser = clap::value_parser!(u8).range(0..=i64::from(MAX_UNSAFE))
     )]
     pub unsafe_level: Option<u8>,
+    /// Fall back to a key embedded in the credential; false by default.
+    ///
     /// Let a key the credential carries about its own proof decide the outcome when
     /// there is neither an issuer key nor a key provided in a key set. Such a key is
     /// bound to nothing: a correct proof shows only that the signer holds its private
@@ -122,57 +127,71 @@ pub struct Options {
     /// configuration file.
     #[arg(long, global = true, overrides_with = "no_allow_embedded_key")]
     pub allow_embedded_key: bool,
-    /// Do not let an embedded key decide. Of this flag and `--allow-embedded-key`, the
-    /// later decides.
+    /// Do not use a key embedded in the credential; true by default.
+    ///
+    /// Do not let an embedded key decide the outcome. If both this flag and
+    /// `--allow-embedded-key` are given, the last one on the command line decides.
     ///
     /// Overrides `VCRD_ALLOW_EMBEDDED_KEY` and the configuration file.
     #[arg(long, global = true, overrides_with = "allow_embedded_key")]
     pub no_allow_embedded_key: bool,
     /// A JWK Set (RFC 7517 §5) of keys provided in the specified file, read by verify.
+    ///
     /// The set is unordered. The key used to decide correctness is the key of the
     /// eligible member whose proof is correct, and it must be the issuer key when vcrd
     /// can obtain the issuer key. A member is eligible when the algorithm takes its key
     /// type and its own `alg`, `use` and `key_ops` allow the algorithm.
     #[arg(long, global = true, value_name = "FILE")]
     pub key_set: Option<PathBuf>,
-    /// How problems in the key set are treated. `strict`, the default, rejects a key set
-    /// with a member RFC 7517 §5 says to ignore, a member with private parameters, or one
-    /// `kid` on two different keys of one key type, and makes a member not eligible when
-    /// its `kid` is not the header's or its `alg` names the algorithm by its other name.
-    /// `lenient` reports each as a warning and uses the rest of the set.
+    /// How to treat key set problems; `strict` by default.
+    ///
+    /// `strict`, the default, rejects a key set with a member RFC 7517 §5 says to ignore,
+    /// a member with private parameters, or one `kid` on two different keys of one key type,
+    /// and makes a member not eligible when its `kid` is not the header's or its `alg` names
+    /// the algorithm by its other name. `lenient` reports each as a warning and uses the rest
+    /// of the set.
     ///
     /// Also `VCRD_KEY_SET_CHECKS`, or `key_set_checks` in the configuration file.
     #[arg(long, global = true, value_name = "CHECKS", value_enum)]
     pub key_set_checks: Option<KeySetChecks>,
+    /// Key set can override issuer key; false by default.
+    ///
     /// Let a key from the key set decide in place of the issuer key when the two differ.
-    /// A warning names the issuer key and its proof's result.
+    /// A warning provides information about the issuer key and its proof's result.
     ///
     /// Also `VCRD_ALLOW_KEY_OVERRIDE=true`, or `allow_key_override = true` in the
     /// configuration file.
     #[arg(long, global = true, overrides_with = "no_allow_key_override")]
     pub allow_key_override: bool,
-    /// Do not let a key from the key set decide in place of the issuer key. Of this flag
-    /// and `--allow-key-override`, the later decides.
+    /// Key set cannot override issuer key; true by default.
+    ///
+    /// Do not let a key from the key set decide in place of the issuer key. If both this
+    /// flag and `--allow-key-override` are given, the last one on the command line decides.
     ///
     /// Overrides `VCRD_ALLOW_KEY_OVERRIDE` and the configuration file.
     #[arg(long, global = true, overrides_with = "allow_key_override")]
     pub no_allow_key_override: bool,
+    /// List of acceptable algorithms; `all` by default.
+    ///
     /// The algorithms verify may accept, comma-separated or repeated: IANA's names for
     /// JWS algorithms, which are case-sensitive. A credential whose algorithm is not
-    /// among them is rejected by policy, and no proof is made with it. `all`, alone, or
-    /// no list, accepts every algorithm vcrd supports. `none` is never accepted.
+    /// among them is rejected by policy, and no proof is made with it. `all`, alone,
+    /// accepts every algorithm vcrd supports. `none` is never accepted.
     ///
     /// Also `VCRD_ALGORITHMS`, comma-separated, or `algorithms` in the configuration
     /// file, an array of names.
     #[arg(long, global = true, value_name = "NAMES", value_delimiter = ',')]
     pub algorithms: Option<Vec<String>>,
-    /// The configuration file to read.
+    /// The configuration file to read; standard path by default.
     ///
     /// In place of `VCRD_CONFIG`'s or the one at the default location,
     /// `$XDG_CONFIG_HOME/vcrd/config.toml` or `$HOME/.config/vcrd/config.toml`.
     #[arg(long, global = true, value_name = "FILE", overrides_with = "no_config")]
     pub config: Option<PathBuf>,
-    /// Read no configuration file. Of this flag and `--config`, the later decides.
+    /// Read no configuration file; false by default.
+    ///
+    /// If both this flag and `--config` are given, the last one on the command line
+    /// decides.
     #[arg(long, global = true, overrides_with = "config")]
     pub no_config: bool,
 }
