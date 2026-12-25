@@ -43,3 +43,5 @@ credential.metadata.validUntil: type=string value=2031-01-01T00:00:00Z visibilit
 findings[0]: code=verify.algorithm_deprecated attribution=input severity=info declared=EdDSA replacement=Ed25519
 not_evaluated.issuer_accreditation: reason=not_implemented
 not_evaluated.context_resolution: reason=not_implemented
+configuration.values.format: value=plain source=flag
+configuration.values.verbosity: value=3 source=flag

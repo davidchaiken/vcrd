@@ -192,6 +192,20 @@ fn the_launch_configurations_offer_every_example_and_fixture() {
     );
 }
 
+/// Each launch configuration passes `--no-config`, so that a configuration file of the
+/// reader's own cannot change what the guide says a session shows.
+#[test]
+fn the_launch_configurations_read_no_configuration_file() {
+    let launch = launch();
+    for configuration in launch["configurations"].as_array().unwrap() {
+        assert!(
+            arguments(&launch, configuration).contains(&"--no-config".to_owned()),
+            "{} in .vscode/launch.json lacks --no-config",
+            configuration["name"]
+        );
+    }
+}
+
 /// Each function the guide says to break in is defined in the file it names.
 #[test]
 fn the_guide_breaks_in_functions_that_exist() {

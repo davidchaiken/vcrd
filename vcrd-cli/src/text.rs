@@ -14,7 +14,8 @@ use tabled::settings::object::{Cell as TableCell, Columns};
 use tabled::settings::{Style, Width};
 
 use crate::view::{
-    Envelope, FindingView, KeyView, LeafView, MemberView, PhaseView, ProofView, ResultView,
+    ConfigurationView, Envelope, FindingView, KeyView, LeafView, MemberView, PhaseView, ProofView,
+    ResultView,
 };
 
 /// The `text` output at this verbosity, 1 to 3.
@@ -375,6 +376,53 @@ fn sections(envelope: &Envelope, verbosity: u8) -> Vec<Section> {
                 "Results",
                 format!("{} (see --format json)", result.contained.len()),
             )]),
+        });
+    }
+    // What the sources gave, at the most detail; JSON always has it.
+    if verbosity >= 3
+        && let Some(configuration) = &envelope.configuration
+    {
+        sections.extend(configuration_sections(configuration));
+    }
+    sections
+}
+
+/// The configuration: the file read, then each value a source gave, with its source.
+fn configuration_sections(configuration: &ConfigurationView) -> Vec<Section> {
+    let mut sections = Vec::new();
+    let mut title = Some("Configuration");
+    if let Some(file) = &configuration.file {
+        sections.push(Section {
+            name: "configuration".to_owned(),
+            title: title.take(),
+            body: Body::Fields(vec![field("file", "File", file.clone())]),
+        });
+    }
+    if !configuration.values.is_empty() {
+        let rows = configuration
+            .values
+            .iter()
+            .map(|(key, configured)| Row {
+                name: key.clone(),
+                cells: vec![
+                    text_cell(key.clone()),
+                    text_cell(show(&configured.value)),
+                    text_cell(configured.source),
+                ],
+            })
+            .collect();
+        sections.push(Section {
+            name: "configuration.values".to_owned(),
+            title,
+            body: Body::Table {
+                columns: vec![
+                    column("Setting", "setting"),
+                    column("Value", "value"),
+                    column("Source", "source"),
+                ],
+                rows,
+                named_by_first: true,
+            },
         });
     }
     sections

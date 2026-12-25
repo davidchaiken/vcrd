@@ -4,7 +4,9 @@
 //! explicit function, so renaming something in core breaks this mapping's
 //! compilation instead of silently changing what a consumer parses (REQUIREMENTS §9).
 
-use serde::Serialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -17,6 +19,8 @@ use vcrd_core::{
     PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation,
     Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
+
+use crate::settings::{Loaded, Source};
 
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
 pub const SCHEMA_VERSION: u32 = 0;
@@ -35,6 +39,10 @@ pub struct Envelope {
     pub warnings: Vec<WarningView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorView>,
+    /// What the sources gave, once the settings are known: absent when the command line
+    /// or the configuration could not be used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<ConfigurationView>,
     #[serde(flatten)]
     pub result: ResultView,
 }
@@ -42,6 +50,11 @@ pub struct Envelope {
 impl Envelope {
     pub fn with_warnings(mut self, warnings: Vec<WarningView>) -> Self {
         self.warnings = warnings;
+        self
+    }
+
+    pub fn with_configuration(mut self, loaded: &Loaded) -> Self {
+        self.configuration = Some(configuration(loaded));
         self
     }
 }
@@ -65,6 +78,60 @@ pub fn unsafe_warning(level: u8) -> WarningView {
         message: format!(
             "--unsafe={level}: {shown} are printed in cleartext. Treat this output as sensitive."
         ),
+    }
+}
+
+/// The configuration the sources gave: the file read, and each value the file, the
+/// environment or a flag set, by key, with its source. A setting at its default is not
+/// listed.
+#[derive(Debug, Serialize)]
+pub struct ConfigurationView {
+    /// The file as `--config` or `VCRD_CONFIG` names it, or the default location's;
+    /// absent when none was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    // BTreeMap sorts by key, so the JSON, text table and plain lines always
+    // come out in the same order.
+    pub values: BTreeMap<String, ConfiguredView>,
+}
+
+/// A value, as JSON, and its source: `flag`, `environment` or `file`.
+#[derive(Debug, Serialize)]
+pub struct ConfiguredView {
+    pub value: Value,
+    pub source: &'static str,
+}
+
+fn configuration(loaded: &Loaded) -> ConfigurationView {
+    let values = loaded
+        .sources()
+        .map(|(key, value, source)| {
+            let shown = Value::deserialize(value.clone())
+                .unwrap_or_else(|_| Value::String(value.to_string()));
+            let source = match source {
+                Source::Flag => "flag",
+                Source::Environment => "environment",
+                Source::File => "file",
+            };
+            let configured = ConfiguredView {
+                value: shown,
+                source,
+            };
+            (key.to_owned(), configured)
+        })
+        .collect();
+    ConfigurationView {
+        file: loaded.file_read().map(|path| path.display().to_string()),
+        values,
+    }
+}
+
+/// The warning for an opt-in the environment or the configuration file sets, beside the
+/// warnings the opt-in gives itself. `origin` is `the environment` or the file's path.
+pub fn standing_opt_in(flag: &str, origin: &str) -> WarningView {
+    WarningView {
+        code: "standing_opt_in",
+        message: format!("{flag} is set by {origin}, not on the command line."),
     }
 }
 
@@ -382,6 +449,7 @@ pub fn envelope(report: &Report, ctx: &Context, size: Option<u64>) -> Envelope {
         reveals,
         warnings: Vec::new(),
         error: None,
+        configuration: None,
         result: result(report, rendered.as_ref(), size),
     }
 }
@@ -401,6 +469,7 @@ pub fn caller_error(code: &'static str, message: String, input: Option<&Origin>)
         reveals: Vec::new(),
         warnings: Vec::new(),
         error: Some(ErrorView { code, message }),
+        configuration: None,
         result: ResultView {
             input: InputView::with_origin(input, 0),
             key_set: None,

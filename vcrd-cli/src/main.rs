@@ -13,6 +13,7 @@ compile_error!("vcrd-cli needs at least one proof suite feature, such as `jws`")
 
 mod args;
 mod exit;
+mod settings;
 mod text;
 mod view;
 
@@ -22,27 +23,33 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::Parser;
 use clap::error::ErrorKind;
+use clap::{CommandFactory, FromArgMatches};
 use vcrd_core::{
     AlgorithmAllowlist, Context, Designations, FixedClock, KeyPolicy, KeySet, KeySetChecks,
     KeySetError, Limits, Origin, Registry, SystemClock,
 };
 
-use args::{Cli, Operation, OutputFormat};
-use view::Envelope;
+use args::{ALL_ALGORITHMS, Cli, DEFAULT_VERBOSITY, Operation, OutputFormat};
+use settings::Loaded;
+use view::{Envelope, WarningView};
 
 fn main() -> ExitCode {
     let raw = args::normalize(std::env::args_os().collect());
     // The fallible entry point: clap's own exit would use status 2, which vcrd
-    // assigns to a parse failure (ARCHITECTURE §6).
-    let cli = match Cli::try_parse_from(&raw) {
+    // assigns to a parse failure (ARCHITECTURE §6). The matches are kept for
+    // `misplaced_file`.
+    let matches = match Cli::command().try_get_matches_from(&raw) {
+        Ok(matches) => matches,
+        Err(error) => return usage_error(&error, &raw),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => return usage_error(&error, &raw),
     };
-    let format = cli.options.format;
-    let verbosity = cli.options.verbosity;
-    let unsafe_level = cli.options.unsafe_level;
+    if let Some(error) = cli.misplaced_file(&matches) {
+        return usage_error(&error, &raw);
+    }
     let (operation, file) = cli.operation();
     // The input as the command line names it, reported in every result from here on,
     // caller errors included (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-13).
@@ -53,45 +60,62 @@ fn main() -> ExitCode {
             path: None,
         },
     };
+    let loaded = match settings::load(&cli.options) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            // The command line's format and verbosity: the other sources failed.
+            let format = cli.options.format.unwrap_or_default();
+            let verbosity = cli.options.verbosity.unwrap_or(DEFAULT_VERBOSITY);
+            let message = error.to_string();
+            eprintln_unless_quiet(verbosity, &message);
+            let envelope = view::caller_error("config_invalid", message, Some(&input_origin));
+            return emit(&envelope, format, verbosity);
+        }
+    };
+    let settings = &loaded.settings;
+    let format = settings.format;
+    let verbosity = settings.verbosity;
+    let unsafe_level = settings.unsafe_level;
+    for line in loaded.diagnostics() {
+        eprintln!("vcrd: {line}");
+    }
 
     let designations = match unsafe_level {
         0 => Designations::mask_claims(),
         1 => Designations::show_claims(),
         _ => Designations::show_claims_and_secrets(),
     };
-    // At --verbosity 0 nothing is printed, so nothing is unmasked and there is
-    // nothing to warn of. Neither level changes the exit code.
-    let warnings = if unsafe_level > 0 && verbosity > 0 {
-        vec![view::unsafe_warning(unsafe_level)]
-    } else {
-        Vec::new()
-    };
+    let warnings = opt_in_warnings(&loaded, operation);
     for warning in &warnings {
         eprintln!("vcrd: WARNING: {}", warning.message);
     }
 
-    let skew = Duration::from_secs(cli.options.clock_skew);
+    let skew = Duration::from_secs(settings.clock_skew);
     let key_policy = KeyPolicy {
-        allow_embedded_key_alone: cli.options.allow_embedded_key,
-        allow_caller_key_override: cli.options.allow_key_override,
+        allow_embedded_key_alone: settings.allow_embedded_key,
+        allow_caller_key_override: settings.allow_key_override,
     };
     // Read by verify alone, as the key options are (DEVELOPMENT-PLAN.md, milestone 2,
-    // decided 2026-11-28).
-    let algorithms = match cli
-        .options
+    // decided 2026-11-28). `all` alone is every algorithm vcrd supports: no allowlist.
+    let algorithms = match settings
         .algorithms
         .as_deref()
+        .filter(|names| *names != [ALL_ALGORITHMS])
         .filter(|_| operation == Operation::Verify)
     {
         None => None,
         Some(names) => match AlgorithmAllowlist::new(names) {
             Ok(algorithms) => Some(algorithms),
             Err(error) => {
-                let message = format!("--algorithms: {error}");
+                let message = match loaded.origin("algorithms") {
+                    Some(origin) => format!("algorithms in {origin}: {error}"),
+                    None => format!("--algorithms: {error}"),
+                };
                 eprintln_unless_quiet(verbosity, &message);
                 let envelope =
                     view::caller_error("algorithms_invalid", message, Some(&input_origin))
-                        .with_warnings(warnings);
+                        .with_warnings(warnings)
+                        .with_configuration(&loaded);
                 return emit(&envelope, format, verbosity);
             }
         },
@@ -106,15 +130,16 @@ fn main() -> ExitCode {
         .key_set
         .as_deref()
         .filter(|_| operation == Operation::Verify);
-    let checks = key_set_checks(cli.options.key_set_checks);
+    let checks = key_set_checks(settings.key_set_checks);
     let key_set = match key_set_path {
         None => None,
         Some(path) => match read_key_set(path, &limits, checks) {
             Ok(key_set) => Some(key_set.with_origin(file_origin(path))),
             Err((code, message)) => {
                 eprintln_unless_quiet(verbosity, &message);
-                let envelope =
-                    view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
+                let envelope = view::caller_error(code, message, Some(&input_origin))
+                    .with_warnings(warnings)
+                    .with_configuration(&loaded);
                 return emit(&envelope, format, verbosity);
             }
         },
@@ -140,8 +165,9 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err((code, message)) => {
             eprintln_unless_quiet(verbosity, &message);
-            let envelope =
-                view::caller_error(code, message, Some(&input_origin)).with_warnings(warnings);
+            let envelope = view::caller_error(code, message, Some(&input_origin))
+                .with_warnings(warnings)
+                .with_configuration(&loaded);
             return emit(&envelope, format, verbosity);
         }
     };
@@ -152,10 +178,44 @@ fn main() -> ExitCode {
         Operation::Verify => vcrd_core::verify(&bytes, &ctx, &registry),
     };
     emit(
-        &view::envelope(&report, &ctx, input.size).with_warnings(warnings),
+        &view::envelope(&report, &ctx, input.size)
+            .with_warnings(warnings)
+            .with_configuration(&loaded),
         format,
         verbosity,
     )
+}
+
+/// The opt-ins' warnings: for each one the environment or the configuration file sets,
+/// one naming its source as the `config` crate records it, and `--unsafe`'s own. At
+/// `--verbosity 0` nothing is printed, so nothing is unmasked and there is nothing to
+/// warn of; the level changes no exit code.
+fn opt_in_warnings(loaded: &Loaded, operation: Operation) -> Vec<WarningView> {
+    let settings = &loaded.settings;
+    let mut warnings = Vec::new();
+    if settings.verbosity == 0 {
+        return warnings;
+    }
+    let standing = |key: &str, flag: &str| {
+        loaded
+            .origin(key)
+            .map(|origin| view::standing_opt_in(flag, origin))
+    };
+    let level = settings.unsafe_level;
+    if level > 0 {
+        warnings.extend(standing("unsafe", &format!("--unsafe={level}")));
+        warnings.push(view::unsafe_warning(level));
+    }
+    // Read by verify alone, as the key options are.
+    if operation == Operation::Verify {
+        if settings.allow_embedded_key {
+            warnings.extend(standing("allow_embedded_key", "--allow-embedded-key"));
+        }
+        if settings.allow_key_override {
+            warnings.extend(standing("allow_key_override", "--allow-key-override"));
+        }
+    }
+    warnings
 }
 
 /// `--help` and `--version` are answered as clap renders them, and exit 0. Any other

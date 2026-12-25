@@ -43,7 +43,7 @@ policy in REQUIREMENTS §6. This section records the concrete choices that follo
 ```mermaid
 flowchart TB
     cli["vcrd-cli"] --> core["vcrd-core"]
-    cli --> clidep["clap · tabled · serde<br/>(REQUIREMENTS §8)"]
+    cli --> clidep["clap · config · tabled · serde<br/>(REQUIREMENTS §8)"]
     core --> sig["signature primitives<br/>ed25519-dalek · p256 · p384 · p521 · rsa · hmac"]
     core --> hash["sha2"]
     core --> enc["encoding<br/>base64 · bs58 · unsigned-varint · serde_json"]
@@ -88,6 +88,12 @@ the tables are built row by row, since their columns change with the verbosity l
 the derive macro is not used, and there is no color. It brings five crates, `tabled`,
 `papergrid`, `bytecount`, `fnv` and `unicode-width`, under MIT or Apache-2.0; a sixth,
 `testing_table`, is in the lockfile but never built.
+
+For `vcrd-cli`'s settings, milestone 3 added `config` 0.15, built with `toml` alone
+(DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-21). It brings seven crates to the
+build, `config`, `pathdiff`, `toml`, `toml_parser`, `toml_datetime`, `serde_spanned` and
+`winnow`, under MIT or Apache-2.0; four more, `equivalent`, `hashbrown`, `indexmap` and
+`toml_writer`, are in the lockfile but not built.
 
 Milestone 2 added `p256`, `p384` and `p521` 0.14 (DEVELOPMENT-PLAN.md, milestone 2, decided
 2026-11-13 and 2026-11-29): RustCrypto's generation that shares `sha2` 0.11 and `digest`
@@ -568,15 +574,18 @@ a resolved key; a format that resolved keys would be deciding what to trust (fin
 
 1. Parse arguments.
 2. Resolve settings under REQUIREMENTS §8's precedence — flag, environment variable,
-   configuration file, built-in default — resolving redaction designations per path.
+   configuration file, built-in default — resolving redaction designations per path. The
+   `config` crate merges the sources (`vcrd-cli/src/settings.rs`); vcrd finds the file,
+   rejects a key in it that is no setting, and passes each flag given as an override.
 3. Read the input from the file or standard input.
 4. Build the `Context`: a system clock unless `--now` is given, the key store from the
    caller's key file, and so on.
 5. Call core's `inspect` or `verify`.
 6. Map the `Report` to the output schema (§6).
 7. Render it as `json`, `text`, or `plain`, at the verbosity level asked for. The stderr
-   warning for `--unsafe` is printed once the arguments are read, before any output, and
-   repeated in the result's `warnings`. No output setting changes the exit code.
+   warning for `--unsafe`, and the one for an opt-in the environment or the file turns on,
+   are printed once the settings are known, before any output, and repeated in the
+   result's `warnings`. No output setting changes the exit code.
 8. Compute the exit code (§6) and exit.
 
 An error in steps 1–3 skips to step 6 with the error slot filled, so the output is still
@@ -708,6 +717,7 @@ prototype's name where it differs:
 | Key | Content |
 |---|---|
 | `error` | a caller error: code and message |
+| `configuration` | once the settings are known, the configuration file read and each value the file, the environment or a flag gave, with its source; once for the run |
 | `key_set` | the caller's key set, when verify read one: its path, byte length, member count, and the checks it was read under; once for the run, so never in a contained result |
 | `format` | format identifier, profile, and the securing mechanism's header, one entry per value as for the claims |
 | `credential` | the `Document` fields for this object — a credential or a presentation, per its `kind` — with claims rendered per §7 |

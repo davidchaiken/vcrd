@@ -105,8 +105,10 @@ image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
   editor tab, with the system clock. Use it for a credential from outside the
   repository.
 
-All of them build `vcrd` before each session, through their `cargo` member, so that a
-session never debugs a stale binary. All of them set `"sourceLanguages": ["rust"]`, which
+All of them pass `--no-config`, so that a configuration file of your own
+(`docs/configuration.md`) does not change what a session shows; a `VCRD_` variable
+still would. All of them build `vcrd` before each session, through their `cargo` member,
+so that a session never debugs a stale binary. All of them set `"sourceLanguages": ["rust"]`, which
 has CodeLLDB load Rust's formatters. If you write your own configuration, it's best to
 keep both of these settings.
 

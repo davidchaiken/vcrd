@@ -1305,7 +1305,7 @@ one.
 
 ### Milestone 3. The CLI contract, configuration and hardening
 
-**Scope.** The configuration file (TOML in the per-OS directory) and environment variables,
+**Scope.** The configuration file (TOML, under `$XDG_CONFIG_HOME`) and environment variables,
 with the precedence flag > env > config > default resolved per path for designations
 (REQUIREMENTS §8). Per-path show/hash/mask designations with the `reveals` list; an initial
 hash construction chosen and labeled provisional (REQUIREMENTS §16 item 18 stays open).
@@ -1464,6 +1464,48 @@ timing test makes them.
 - *`llvm-tools`*: `make coverage` adds the component to the toolchain in use. Listing it
   in `rust-toolchain.toml` would install it for every CI job and the debugging image.
 - *Rounds*: (a) the make target and the CI job; (b) the documentation.
+
+**Decided 2026-12-17**, before slice 3 (the configuration file and the environment):
+
+- *The file's format*: TOML, as REQUIREMENTS §8 has it. YAML was the other choice: Rust's
+  serde YAML crates are deprecated (`serde_yaml`), unsound and unmaintained (`serde_yml`,
+  RUSTSEC-2025-0068), or forks with no release since 2024, and YAML 1.1 and 1.2 type an
+  unquoted `no` or `off` differently.
+- *Flags only*: `--now`, since a clock fixed as a standing default would judge every
+  validity period at that time; and `--key-set` until slice 5. The flag and the
+  environment, or all three sources with a warning, were the other choices for `--now`.
+- *Where the file is*: `$XDG_CONFIG_HOME/vcrd/config.toml`, or
+  `$HOME/.config/vcrd/config.toml` when `XDG_CONFIG_HOME` is unset, empty or relative, on
+  Linux and macOS alike, and no default file on another OS. vcrd finds it with its own
+  code: the `directories` crate depends on `option-ext`, which is MPL-2.0.
+  `$HOME/Library/Application Support` on macOS was the other choice.
+- *Another file, or none*: `--config FILE` or `VCRD_CONFIG`, and `--no-config` for none.
+  `--config /dev/null` was the other choice.
+- *Undoing a standing setting from the command line*: `--no-allow-embedded-key` and
+  `--no-allow-key-override`, each paired with its opt-in, the later of the two deciding;
+  and `--algorithms all`, for every algorithm vcrd supports. An optional value,
+  `--allow-embedded-key=false`, and no keyword were the other choices.
+- *Options before the subcommand* (2026-12-17): the options are global, so
+  `vcrd --format json verify FILE` works as well as with the option last. A file before
+  the subcommand is a usage error.
+
+**Decided 2026-12-21**, during slice 3, after building the settings twice:
+
+- *The `config` crate* reads the environment and the file and merges the sources, with as
+  little code of vcrd's own as possible. Our own reader, the first build, was the other
+  choice. It took about four times the code, partly for behavior this one leaves out: its
+  own error messages with a line and column for every bad value, a size cap on the file,
+  only `true` and `false` as booleans, and a caller error printed in the format the
+  environment or the file asks for.
+- *What follows from it*: the file's keys are in snake case; the crate's spellings of
+  booleans and its error messages stand, under one code, `config_invalid`; and a value
+  that a higher source replaces is not checked.
+- *Unknown names* (2026-12-23): an unknown key in the file is an error, as an unknown flag
+  is. An unknown `VCRD_` variable is ignored, since a script may have its own.
+- *Sources in the result* (2026-12-23): a `configuration` object in every JSON result,
+  with the file read and each value given with its source, shown by `text` as a table and
+  by `plain` as lines at level 3. Standard error names the file from level 2.
+- *`-h`* leaves out the variables and the file's keys, which `--help` gives.
 
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
