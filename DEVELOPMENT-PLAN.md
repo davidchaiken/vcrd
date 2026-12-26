@@ -1346,7 +1346,8 @@ limits derived from a corpus nobody on the project wrote: the W3C VC test-suite 
 VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names, each with
 source and license tracked. Property tests: base64url and JWS split/join round trips, and
 the depth prescan agreeing with `serde_json`'s rejection at 128. The performance tripwire
-and a `criterion` baseline (REQUIREMENTS §11).
+(REQUIREMENTS §11); its `criterion` benchmarks wait until after the first release (decided
+2026-12-26). The size of the output bounded, whatever the input (decided 2026-12-26).
 *Quadratic loops over a key set's members* (noted 2026-11-24, measured again 2026-12-11):
 `KeySet::kids_repeated`, `KeySet::public_keys_repeated` and `KeySet::hmac_keys_repeated`
 (through `repeated_positions`), and `keys::add_members` (through `join` and
@@ -1365,7 +1366,7 @@ quadratic at least until this milestone (decided 2026-11-25), and perhaps past t
 release: when the configuration file lets the limit be raised, decide whether to make them
 linear, with maps keyed by `kid` and key type, by key, and by member, or to cap the number
 of members; either way, give the performance tripwire a key set at the limit, as the
-timing test makes them.
+timing test makes them. Maps, decided 2026-12-26, before slice 4.
 
 **Decided 2026-12-12**, before implementation:
 
@@ -1400,7 +1401,8 @@ timing test makes them.
   the result's shape: [Q2], `input.source` and `input.path`, and `key_set`; (2)
   coverage, [T5]; (3) the configuration file and the environment, with stderr
   diagnostics; (4) limits in the file, the key set's quadratic loops, the performance
-  tripwire and a `criterion` baseline; (5) key sets the file names, [Q8]; (6) per-path
+  tripwire and a `criterion` baseline *(revised 2026-12-26: the size of the output
+  added, `criterion` put off)*; (5) key sets the file names, [Q8]; (6) per-path
   designations, with a provisional hash; (7) [Q7], a VCDM 2.0 §7.1 result for
   credentials; (8) `vcrd formats`, `vcrd suites`, man pages and completions; (9) the
   corpus and the limits' defaults, [T6]; (10) fuzzing and property tests, [T2]; (11)
@@ -1507,6 +1509,60 @@ timing test makes them.
   by `plain` as lines at level 3. Standard error names the file from level 2.
 - *`-h`* leaves out the variables and the file's keys, which `--help` gives.
 
+**Decided 2026-12-26**, before slice 4 (limits, the size of the output, performance):
+
+- *The size of the output.* Found while designing the slice: a credential of 117 KB, within
+  the default limits, gave 331 MB of JSON and took 839 MB of memory. vcrd listed every
+  header value and every repeated name with its path, under one parent with a very long
+  name. Three limits bound the output, each a field of `Limits` and a setting like the
+  others:
+  - `max_examples`, 10: how many examples a finding lists of a problem that can occur many
+    times, beside the total.
+  - `max_values`, 512, in place of `max_claims`: the values in the header, and those in the
+    payload, each counted on its own. An empty object or array counts as a value, which it
+    did not. Too many is an error, as too many claims was.
+  - `max_path_bytes`, 512: the length of a path as vcrd writes it. A longer one is a new
+    error, `parse.path_too_long`, attributed to policy, and the values under it are not
+    listed.
+
+  Bounding the repeated names alone, and shortening long names where they are reported,
+  were the other choices. Shortened, two claims could show one path, and slice 6 names
+  claims by path. The three defaults are provisional until slice 9 measures the corpus
+  ([T6]).
+- *One finding for each kind of problem*, with `total` and `examples`, for every kind that
+  can occur many times, in the same shape when it occurs once. Keeping one finding for each
+  occurrence, with a list of the totals left out, was the other choice.
+- *The quadratic loops.* The five over a key set (`key_set.rs`'s `member`, `kids_repeated`,
+  `repeated_positions` and the search of `groups` in `hmac_keys_repeated`; `keys.rs`'s
+  `add_members` and `choose_caller_key`) become lookups in a `BTreeMap`, which needs no
+  random seed. The four over the credential (`Json::collect_duplicates`, and
+  `vc_jose.rs`'s `replicated_claims`, `check_crit` and `extensions`), which had no comment,
+  stay, each marked "Quadratic in the …": `max_values` bounds them. Maps for all nine, a
+  cap on a key set's members, and leaving them all were the other choices.
+- *Where a limit is set*: the file and the environment. No flag, as decided 2026-11-18.
+- *Its name*: a `[limits]` table in the file, `max_key_set_bytes = 1048576` under it, and
+  `VCRD_LIMITS__MAX_KEY_SET_BYTES` in the environment, with two underscores between the
+  table and the key. With one, the variable names no setting and is ignored, as any unknown
+  one is, so docs/configuration.md and `--help` say so. The `config` crate takes the prefix's
+  separator from the tables' unless it is given, so `VCRD_` is given. Flat keys were the
+  other choice. `max_bytes` becomes `max_input_bytes`.
+- *How far*: any whole number, without a warning, since `configuration` shows each limit set
+  and its source. `max_depth` above 127 is `config_invalid`: `serde_json` refuses 128 levels
+  itself, and vcrd would report valid JSON as invalid. A ceiling for each limit, and a
+  warning above the default, were the other choices.
+- *Not settable yet*: `max_containment_depth` and `max_contained`, which no code reads until
+  milestone 4.
+- *Tracking performance.* The tripwire is in the normal suite. `make test-timing` gains the
+  credentials that are the worst cases of the loops above. `criterion` waits until after the
+  first release: it adds 26 crates to `Cargo.lock`'s 154.
+- *`make ci-ok`* stays the check for every round. A quicker target was considered and not
+  added: ci-ok takes one to two minutes. Some runs in December took about six with little to
+  build, for a reason not known, so the scripts print each step's time, and ci-ok's time is
+  noted after each round.
+- *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
+  times; (b) the key set's loops; (c) the settings; (d) the tripwire. The limits become
+  settable once the code under them is ready.
+
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
 
@@ -1540,6 +1596,15 @@ so for JOSE presentations the binding claims are a protocol convention; adopt Op
 the tree (ARCHITECTURE §6). The text renderer for a tree: one block per contained report.
 [F1]: JWS JSON serialization read for credentials and presentations, with its warning and
 per-signature results.
+`Limits::max_containment_depth` and `max_contained` become settings, as the other limits are
+(milestone 3, decided 2026-12-26).
+*Bug: empty objects and arrays are dropped* (found 2026-12-25, scheduled 2026-12-26). A
+member whose value is `{}` or `[]`, such as `"degree": {}`, appears nowhere in the result, in
+the payload or in the header, so a reader cannot tell that it was there: `flatten` in
+`vc_jose.rs` and `header_leaves` in `view.rs` list scalars only. List each with its path and
+its type, `object` or `array`, and correct the sentences that say only scalars are listed
+(ARCHITECTURE §3 and §7, docs/output.md). Milestone 3's slice 4 already counts them against
+`max_values`.
 
 **Delivers.** `vcrd verify presentation.jwt` with expected-nonce and expected-audience
 flags (names implementation-time), reporting the holder proof and each contained
@@ -1550,7 +1615,7 @@ credential separately.
 presentation enveloping an `application/vc+sd-jwt` credential (contained parse fails,
 named by media type, attributed to vcrd); wrong nonce (holder proof fails replay binding);
 no parameters (`not_evaluated`); nesting over the cap; a self-asserted credential without
-`holder`.
+`holder`; an empty object and an empty array, in the payload and in the header, each listed.
 
 **Closes.** [F1]; and implements the containment design (ARCHITECTURE §3, §4, §6).
 
@@ -1737,6 +1802,9 @@ of REQUIREMENTS §15 over every standard now in scope.
   salt length, from `rsa`'s `pss::VerifyingKey::new_with_auto_salt_len` after the fixed
   check fails, would tell an issuer what to fix. `rsa` 0.10 does not return the length it
   detects, so the finding could not say what it was.
+- **`criterion` benchmarks** (REQUIREMENTS §11; milestone 3, decided 2026-12-26), when there
+  is a performance goal to track. Until then `make test-timing` times the worst cases on
+  demand, and the tripwire in the normal suite catches a gross regression.
 - Proof chains; any algorithm deferred in milestone 2; Windows CI; SBOM and reproducible
   builds; a CI differential job beyond the local harness; registration against the W3C
   test suites (REQUIREMENTS §14).

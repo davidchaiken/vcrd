@@ -959,7 +959,8 @@ phase built on the same core), and the risk-based trust-advice layer described i
   used here specifically because it compares against a stored statistical baseline rather
   than a bare wall-clock threshold, which is what avoids CI-machine-variance flakiness;
   it's also itself dual MIT/Apache-2.0 licensed. Benchmarks are run on demand or on a
-  schedule, not as a PR gate.
+  schedule, not as a PR gate. They come after the first release; until then, timing tests
+  run on demand cover the inputs known to be the slowest.
 - **Code coverage** is measured with `cargo-llvm-cov`, in CI on every pull request and
   locally on demand, and reported per file. It informs review and does not gate it. Each
   pull request commits the per-file table, so that its diff shows how coverage changed,
