@@ -67,12 +67,14 @@ repository; neither has a dated copy, so each is linked where it is published no
 ### <a id="parse.too_many_values"></a>`parse.too_many_values`
 
 - **Meaning.** The header or the payload has more values than the limit, 512 in each. Every
-  scalar is a value, and so is every empty array and empty object. The result lists the
-  first of them, up to the limit.
+  scalar is a value, and so is every empty array and empty object. A scan counts them before
+  any JSON is parsed, so the result has none of that segment's values, and does not say
+  whether the segment is valid JSON.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `segment`: `header` or `payload`. `limit`: the limit. `found`: how many values
-  it has.
-- **Standard.** None: a structural limit ([ARCHITECTURE] §4).
+  the scan counted.
+- **Standard.** None: a structural limit ([ARCHITECTURE] §4). Parsed, a credential of many
+  small values takes many times its size in memory.
 - **Remedy.** As for `parse.input_too_large`.
 
 ### <a id="parse.path_too_long"></a>`parse.path_too_long`

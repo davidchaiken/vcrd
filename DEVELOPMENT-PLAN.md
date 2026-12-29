@@ -1194,7 +1194,7 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   thumbprint and an `oct` key has none. The configurations' check in
   `vcrd-cli/tests/debugging.rs` expands a configuration's own pickers, such as **vcrd:
   hmac**'s, as well as the input picker. A test holds round (a)'s padded keys to `hmac`'s
-  own: each pair of keys that `SymmetricKey::one_key` takes for one key under an algorithm
+  own: each pair of keys that `SymmetricKey::key_under` takes for one key under an algorithm
   gives the same MAC under it (`hmac_equivalent_keys_give_the_same_mac`). `fixtures/algorithm-confusion.jwt`'s MAC is checked to verify when the issuer's
   public key is taken as the secret, since vcrd refuses the fixture on key type before it
   computes any MAC, so its own test would pass with a wrong one.
@@ -1366,7 +1366,9 @@ quadratic at least until this milestone (decided 2026-11-25), and perhaps past t
 release: when the configuration file lets the limit be raised, decide whether to make them
 linear, with maps keyed by `kid` and key type, by key, and by member, or to cap the number
 of members; either way, give the performance tripwire a key set at the limit, as the
-timing test makes them. Maps, decided 2026-12-26, before slice 4.
+timing test makes them. Maps, decided 2026-12-26, before slice 4. Done 2026-12-28: the same
+2,728 `oct` members take 3 ms, and twice as many take twice as long; the 819 Ed25519
+members, whose time is the proofs', still take 30 ms.
 
 **Decided 2026-12-12**, before implementation:
 
@@ -1546,6 +1548,15 @@ timing test makes them. Maps, decided 2026-12-26, before slice 4.
   `vc_jose.rs`'s `replicated_claims`, `check_crit` and `extensions`), which had no comment,
   stay, each marked "Quadratic in the …": `max_values` bounds them. Maps for all nine, a
   cap on a key set's members, and leaving them all were the other choices.
+- *Memory* (2026-12-28). A limit on what the result lists is not a limit on what vcrd holds:
+  a 64 KiB key set of 32,763 problems took 10 MB to read, and a 256 KiB credential of 98,181
+  values 6.5 MB, before either was cut down. So the values of the header and the payload are
+  counted by the scan that measures their depth, before the JSON is parsed, and one with
+  too many is refused with none of its values listed; and a key set's problems are counted
+  as they are found, the first `max_examples` of each kind kept. A limit on a key set's
+  members was the other choice. Found while measuring: each finding about a member whose
+  key's proof is correct kept room for every member holding that key, so 713 members with
+  the signing key took 17 MB to verify; now 0.7 MB.
 - *Where a limit is set*: the file and the environment. No flag, as decided 2026-11-18.
 - *Its name*: a `[limits]` table in the file, `max_key_set_bytes = 1048576` under it, and
   `VCRD_LIMITS__MAX_KEY_SET_BYTES` in the environment, with two underscores between the
@@ -1567,8 +1578,8 @@ timing test makes them. Maps, decided 2026-12-26, before slice 4.
   build, for a reason not known, so the scripts print each step's time, and ci-ok's time is
   noted after each round.
 - *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
-  times; (b) the key set's loops; (c) the settings; (d) the tripwire. The limits become
-  settable once the code under them is ready.
+  times; (b) the key set's loops, and the memory held; (c) the settings; (d) the tripwire.
+  The limits become settable once the code under them is ready.
 
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
@@ -1603,6 +1614,10 @@ so for JOSE presentations the binding claims are a protocol convention; adopt Op
 the tree (ARCHITECTURE §6). The text renderer for a tree: one block per contained report.
 [F1]: JWS JSON serialization read for credentials and presentations, with its warning and
 per-signature results.
+*A JWS in JSON form is held to `max_values`*, as a compact one is: the values of the outer
+object, and of each header and payload in it, are counted before each is parsed (decided
+2026-12-28). Until then its size and depth alone are checked before it is parsed: 256 KiB
+of small values takes 6.3 MB of memory, only for the finding to name what the input is.
 `Limits::max_containment_depth` and `max_contained` become settings, as the other limits are
 (milestone 3, decided 2026-12-26).
 *Bug: empty objects and arrays are dropped* (found 2026-12-25, scheduled 2026-12-26). A
@@ -1678,6 +1693,8 @@ extension point of their own (ARCHITECTURE §5). Before the suites are built, de
 whether the caller's algorithm allowlist, whose names are IANA's JWS algorithms
 (milestone 2, slice 5), also names Data Integrity cryptosuites, or the algorithms they
 use (noted 2026-11-28).
+*A Data Integrity credential is held to `max_values`*: its values are counted before it is
+parsed (decided 2026-12-28), as milestone 4 does for a JWS in JSON form.
 
 **Delivers.** `vcrd verify credential.jsonld` for both cryptosuites, offline, against
 `did:key` and caller-supplied keys; an unpinned or inline `@context` reported at error

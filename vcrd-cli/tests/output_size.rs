@@ -109,8 +109,9 @@ mod helpers {
     /// table rows with it in them are megabytes.
     const LONG: usize = 9_800;
 
-    /// How many names go under it.
-    const NAMES: usize = 700;
+    /// How many names go under it: fewer than `Limits::max_values`, so that the credential is
+    /// refused for the length of its paths, not for the number of its values.
+    const NAMES: usize = 500;
 
     /// A compact JWS of this header and payload. Its signature is not one: inspect does
     /// not check it.
@@ -141,7 +142,7 @@ mod helpers {
         let ordinary = payload(r#""type":["VerifiableCredential"],"credentialSubject":{"a":1}"#);
         let long = "n".repeat(LONG);
         let distinct = list(NAMES, |n| format!(r#""{n}":0"#));
-        let repeated = list(NAMES, |n| format!(r#""{n}":0,"{n}":0"#));
+        let repeated = list(NAMES / 2, |n| format!(r#""{n}":0,"{n}":0"#));
         let many = |each: &str, count| list(count, |_| each.to_owned());
         vec![
             (

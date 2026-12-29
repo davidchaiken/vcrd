@@ -150,7 +150,7 @@ itself, whose use, that README warns, "may permit timing attacks". In `digest` 0
 `verify_slice` (`src/mac.rs`) refuses a MAC of the wrong length, then compares with
 `ctutils`'s `CtEq::ct_eq`. vcrd's own code compares symmetric keys with each other alone,
 in variable time, when it reads a key set and lists its members (`KeySet::hmac_keys_repeated`
-in `vcrd-core/src/key_set.rs`, and `SymmetricKey::one_key` and `SymmetricKey::precedes` in
+in `vcrd-core/src/key_set.rs`, and `add_members` and `SymmetricKey::precedes` in
 `vcrd-core/src/keys.rs`): the keys are all the caller's, and nothing from the credential
 reaches those comparisons but the declared algorithm. `rsa` 0.10.0 also compares in
 constant time: an RSASSA-PKCS1-v1_5 encoded message with `ct_eq` (`pkcs1v15_sign_unpad`,
@@ -492,19 +492,22 @@ REQUIREMENTS §6 requires a limit to run before the work it bounds. For a compac
    rejected; `vcrd-cli` reports a file's real size from its metadata.
 2. The segments are base64url-decoded. Decoding is linear and its output is bounded by the
    size cap, so it may precede the depth check.
-3. The depth cap is checked on each decoded JSON segment by a string-aware byte scan,
-   before any JSON is parsed. Depth counts nested arrays and objects: `{}` is 1. The
-   input's reported depth is the greater of the header's and the payload's.
+3. The depth cap and the value-count cap are checked on each decoded JSON segment by one
+   string-aware byte scan, before any JSON is parsed (`json::extent`). Depth counts nested
+   arrays and objects: `{}` is 1. The input's reported depth is the greater of the header's
+   and the payload's. The values are the scalars, and the empty arrays and objects, which
+   take room in the input too; in JSON they are one more than the commas outside strings.
+   Parsed, a segment of small values takes over 30 times its size in memory, so the count
+   comes first, and nothing of a segment over it is listed. The cap also bounds the checks
+   inspect makes that are quadratic in the members of an object or the names in `crit`
+   (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26 and 2026-12-28).
 4. The segments are parsed. `serde_json`'s own fixed nesting limit of 128 remains as a
    second guard.
-5. The values of the header and of the payload are counted, and the path to each measured,
-   in one walk linear in the segment's size, before any value is listed: a result writes a
-   path beside every value, so a long name over many values would make it many times the
-   input's size. The value-count cap counts scalars, and empty arrays and objects, which
-   take room in the input too. It also bounds the checks inspect makes that are quadratic
-   in the members of an object or the names in `crit`. Over either cap, the result lists
-   the first values, up to the cap, and none at a path over the other cap
-   (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+5. The path to each value of the header and of the payload is measured, in a walk linear in
+   the segment's size, before any value is listed: a result writes a path beside every
+   value, so a long name over many values would make it many times the input's size. With a
+   path over its cap, the result leaves out the values at paths that long and lists the
+   others.
 6. Before the runner recurses into contained credentials, the contained-count cap is
    checked against the number the parse returned, and the containment-depth cap against
    the current depth. Each contained input then goes through steps 1 to 5 in its own
@@ -513,7 +516,9 @@ REQUIREMENTS §6 requires a limit to run before the work it bounds. For a compac
 A condition that can occur many times, once for each name, item or key set member that has
 it, is one finding: the phase runner groups the occurrences each phase reports, by code,
 attribution and severity, into a total and the first examples, up to a cap
-(`REPEATABLE` in `finding.rs` lists the codes). With these caps, the most vcrd prints for a
+(`REPEATABLE` in `finding.rs` lists the codes). A key set's problems are counted as they are
+found, so that a set of thousands of them is not held whole to report ten (`Counted` in
+`key_set.rs`; decided 2026-12-28). With these caps, the most vcrd prints for a
 credential at the default limits is under a megabyte, plus the length of the credential's
 own values; `vcrd-cli/tests/output_size.rs` holds it to that for each output format. `text`
 pads a table's columns to their widest cells, all but the last, so a value's column is

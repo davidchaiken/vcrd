@@ -81,6 +81,23 @@ impl Finding {
         Finding::new(phase, attribution, Severity::Error, detail)
     }
 
+    /// A finding for `total` occurrences of a condition in [`REPEATABLE`], with the first of
+    /// them, where they were counted as they were found; `None` with no example, as there is
+    /// then no occurrence to name.
+    pub(crate) fn counted(
+        phase: Phase,
+        attribution: Attribution,
+        severity: Severity,
+        total: usize,
+        examples: Vec<FindingDetail>,
+    ) -> Option<Self> {
+        let first = examples.first()?.clone();
+        Some(Finding {
+            occurrences: Some(Box::new(Occurrences { total, examples })),
+            ..Finding::new(phase, attribution, severity, first)
+        })
+    }
+
     /// The facts of each occurrence the finding holds: the examples of a condition that
     /// can occur many times, and `detail` alone for any other.
     pub fn examples(&self) -> &[FindingDetail] {
@@ -93,7 +110,8 @@ impl Finding {
     /// One finding for each kind of condition that can occur many times, where its first
     /// occurrence was, with how many there were and at most `max_examples` of them; every
     /// other finding as it is. Occurrences that differ in attribution or severity are
-    /// different findings.
+    /// different findings. One counted already, by [`Finding::counted`], counts for its
+    /// total.
     pub(crate) fn grouped(findings: Vec<Finding>, max_examples: usize) -> Vec<Finding> {
         let mut grouped: Vec<Finding> = Vec::new();
         for mut finding in findings {
@@ -106,20 +124,26 @@ impl Finding {
                     && g.attribution == finding.attribution
                     && g.severity == finding.severity
             });
+            let counted = finding.occurrences.take();
             match same.and_then(|g| g.occurrences.as_mut()) {
                 Some(occurrences) => {
-                    occurrences.total = occurrences.total.saturating_add(1);
-                    if occurrences.examples.len() < max_examples {
-                        occurrences.examples.push(finding.detail);
-                    }
+                    let (total, examples) = match counted {
+                        Some(counted) => (counted.total, counted.examples),
+                        None => (1, vec![finding.detail]),
+                    };
+                    occurrences.total = occurrences.total.saturating_add(total);
+                    let room = max_examples.saturating_sub(occurrences.examples.len());
+                    occurrences.examples.extend(examples.into_iter().take(room));
                 }
                 None => {
-                    finding.occurrences = Some(Box::new(Occurrences {
-                        total: 1,
-                        examples: std::iter::once(finding.detail.clone())
-                            .take(max_examples)
-                            .collect(),
-                    }));
+                    let mut occurrences = counted.unwrap_or_else(|| {
+                        Box::new(Occurrences {
+                            total: 1,
+                            examples: vec![finding.detail.clone()],
+                        })
+                    });
+                    occurrences.examples.truncate(max_examples);
+                    finding.occurrences = Some(occurrences);
                     grouped.push(finding);
                 }
             }
@@ -172,8 +196,8 @@ pub enum FindingDetail {
         found: usize,
     },
     /// The header or the payload has more values than `Limits::max_values`: scalars, and
-    /// empty arrays and objects. The result lists the first of them, up to the limit.
-    /// Attributed to caller policy.
+    /// empty arrays and objects. Found by the scan that finds its depth, before its JSON is
+    /// parsed, so the result has nothing else of that segment. Attributed to caller policy.
     TooManyValues {
         segment: JwsSegment,
         limit: usize,
@@ -1135,5 +1159,40 @@ mod tests {
             matches!(&grouped[1].detail, FindingDetail::TypeMissing { path } if path == "a"),
             "{grouped:?}"
         );
+    }
+
+    /// A finding counted already, as a key set's problems are, counts for its total, and its
+    /// examples fill the room left; with no example, there is no such finding.
+    #[test]
+    fn grouping_adds_what_was_counted_already() {
+        let counted = |total, paths: &[&str]| {
+            let examples = paths.iter().map(|p| missing(Severity::Error, p).detail);
+            Finding::counted(
+                Phase::Inspect,
+                Attribution::Input,
+                Severity::Error,
+                total,
+                examples.collect(),
+            )
+        };
+        let findings = vec![
+            counted(5, &["a", "b"]).unwrap(),
+            missing(Severity::Error, "c"),
+            counted(7, &["d", "e"]).unwrap(),
+        ];
+        let grouped = Finding::grouped(findings, 4);
+        let [finding] = grouped.as_slice() else {
+            panic!("one finding: {grouped:?}")
+        };
+        assert_eq!(
+            shape(finding),
+            (
+                "inspect.type_missing",
+                Severity::Error,
+                Some(13),
+                vec!["a", "b", "c", "d"]
+            )
+        );
+        assert!(counted(0, &[]).is_none());
     }
 }

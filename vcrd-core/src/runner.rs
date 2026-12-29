@@ -180,7 +180,7 @@ fn blocked_by_inspect(
 /// nothing secures it (§1.3). Parsed only within the depth limit, as a format parses
 /// (ARCHITECTURE §4).
 fn unread_credential(bytes: &[u8], ctx: &Context) -> Option<(Attribution, FindingDetail)> {
-    if json::nesting_depth(bytes) > ctx.limits().max_depth {
+    if json::extent(bytes).depth > ctx.limits().max_depth {
         return None;
     }
     let json = Json::parse(bytes).ok()?;
@@ -216,7 +216,9 @@ fn verify_proofs(
         .as_ref()
         .map_or(&[][..], |d| d.proofs.as_slice());
     // The caller's key set's own warnings, once, before any proof's findings.
-    let mut findings = ctx.key_set().map_or_else(Vec::new, |set| set.findings());
+    let mut findings = ctx
+        .key_set()
+        .map_or_else(Vec::new, |set| set.findings(ctx.limits()));
     if descriptors.is_empty() {
         findings.push(Finding::error(
             Phase::Verify,

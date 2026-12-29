@@ -14,7 +14,7 @@ use crate::finding::{
     Attribution, Base64urlProblem, ClaimLocation, CritProblem, Finding, FindingDetail, JwkProblem,
     JwsJsonSyntax, JwsSegment, Severity,
 };
-use crate::json::{Json, Path, Step, nesting_depth};
+use crate::json::{self, Json, Path, Step};
 use crate::keys::{self, Jwk, PRIVATE_MEMBERS};
 use crate::registry::{CredentialFormat, Detection, FormatId, ProfileId};
 use crate::report::{
@@ -308,16 +308,14 @@ fn check_crit(crit: &Json, header: &Json, findings: &mut Vec<Finding>) {
 /// §4.1.11), each once. A name RFC 7515 defines is no extension, and is left out;
 /// inspect reports it, and any other way `crit` is malformed.
 ///
-/// Quadratic in the names listed, as each is compared with those already kept.
-/// `Limits::max_values` bounds them: a header over it fails parse, and only that many
-/// names are read (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
-fn extensions(header: &Json, limits: &Limits) -> Vec<String> {
+/// Quadratic in the names listed, as each is compared with those already kept;
+/// `Limits::max_values` bounds them (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+fn extensions(header: &Json) -> Vec<String> {
     let Some(Json::Array(items)) = header.get("crit") else {
         return Vec::new();
     };
     let mut names: Vec<String> = Vec::new();
-    let items = items.iter().take(limits.max_values);
-    for name in items.filter_map(Json::as_str) {
+    for name in items.iter().filter_map(Json::as_str) {
         if !REGISTERED_HEADER_PARAMETERS.contains(&name) && !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
@@ -692,7 +690,7 @@ fn parse_compact(bytes: &[u8], limits: &Limits, findings: &mut Vec<Finding>) -> 
             material: ProofMaterial::Jws {
                 signing_input: [header_b64, b".", payload_b64].concat(),
                 signature,
-                critical: extensions(&header.parsed, limits),
+                critical: extensions(&header.parsed),
             },
             times: proof_times(payload),
         });
@@ -706,50 +704,29 @@ fn parse_compact(bytes: &[u8], limits: &Limits, findings: &mut Vec<Finding>) -> 
     }
 }
 
-/// Which of a segment's values the result lists: the first `Limits::max_values`, but none
-/// whose path is over `Limits::max_path_bytes`. In a segment that parses, that is every
-/// one; in one over either limit, it keeps the result small.
-struct Listing {
-    left: usize,
-    max_path_bytes: usize,
+/// Whether the result lists the value at `path`: not when the path is over
+/// `Limits::max_path_bytes`, which fails parse, so that the result stays small.
+fn listed(path: &Path<'_>, limits: &Limits) -> bool {
+    path.text().len() <= limits.max_path_bytes
 }
 
-impl Listing {
-    fn new(limits: &Limits) -> Self {
-        Listing {
-            left: limits.max_values,
-            max_path_bytes: limits.max_path_bytes,
-        }
-    }
-
-    /// Whether to list the next value, the one at `path`.
-    fn lists(&mut self, path: &Path<'_>) -> bool {
-        if self.left == 0 {
-            return false;
-        }
-        self.left = self.left.saturating_sub(1);
-        path.text().len() <= self.max_path_bytes
-    }
-}
-
-/// The header, whole, for rendering, but for the values [`Listing`] leaves out.
+/// The header, whole, for rendering, but for the values not [`listed`].
 fn classed_header(header: &Json, limits: &Limits) -> ClassedJson {
     // Only a scalar can be left out, and the header is an object.
-    classed(header, &mut Path::default(), &mut Listing::new(limits))
-        .unwrap_or_else(|| ClassedJson::Object(Vec::new()))
+    classed(header, &mut Path::default(), limits).unwrap_or_else(|| ClassedJson::Object(Vec::new()))
 }
 
 /// `json`, each scalar in its class as a header value; `None` for a scalar left out.
-fn classed<'a>(json: &'a Json, path: &mut Path<'a>, listing: &mut Listing) -> Option<ClassedJson> {
+fn classed<'a>(json: &'a Json, path: &mut Path<'a>, limits: &Limits) -> Option<ClassedJson> {
     let mut at = |step, value| {
         path.push(step);
-        let classed = classed(value, path, listing);
+        let classed = classed(value, path, limits);
         path.pop();
         classed
     };
     Some(match json {
         Json::Scalar(value) => {
-            if !listing.lists(path) {
+            if !listed(path, limits) {
                 return None;
             }
             ClassedJson::Scalar(header_class(path), value.clone())
@@ -787,7 +764,7 @@ fn parse_json_serialization(
     limits: &Limits,
     findings: &mut Vec<Finding>,
 ) -> ParseOutput {
-    let found = nesting_depth(bytes);
+    let found = json::extent(bytes).depth;
     let output = ParseOutput {
         depth: Some(found),
         ..ParseOutput::default()
@@ -848,11 +825,10 @@ fn decode(segment: &[u8], which: JwsSegment) -> Result<Vec<u8>, Finding> {
     })
 }
 
-/// Decodes a segment and parses it as a JSON object, checking its depth first, and how
-/// many values it has and how long their paths are before anything lists them
-/// (ARCHITECTURE §4). Records the depth, and a finding for anything wrong. An object with
-/// too many values or too long a path is still returned: [`Listing`] keeps what the
-/// result shows of it small.
+/// Decodes a segment and parses it as a JSON object, checking its depth and how many values
+/// it has first, so that no tree is built of one over either limit (ARCHITECTURE §4).
+/// Records the depth, and a finding for anything wrong. An object with too long a path is
+/// still returned, without the values not [`listed`] when the result shows it.
 fn decode_object(
     segment: &[u8],
     which: JwsSegment,
@@ -867,31 +843,35 @@ fn decode_object(
             return None;
         }
     };
-    let found = nesting_depth(&decoded);
-    *depth = Some(depth.map_or(found, |d| d.max(found)));
-    if found > limits.max_depth {
+    let extent = json::extent(&decoded);
+    *depth = Some(depth.map_or(extent.depth, |d| d.max(extent.depth)));
+    let too_deep = extent.depth > limits.max_depth;
+    if too_deep {
         findings.push(limit_exceeded(FindingDetail::NestingTooDeep {
             segment: Some(which),
             limit: limits.max_depth,
-            found,
+            found: extent.depth,
         }));
+    }
+    let too_many = extent.values > limits.max_values;
+    if too_many {
+        findings.push(limit_exceeded(FindingDetail::TooManyValues {
+            segment: which,
+            limit: limits.max_values,
+            found: extent.values,
+        }));
+    }
+    if too_deep || too_many {
         return None;
     }
     match Json::parse(&decoded) {
         Ok(json @ Json::Object(_)) => {
-            let extent = json.extent();
-            if extent.values > limits.max_values {
-                findings.push(limit_exceeded(FindingDetail::TooManyValues {
-                    segment: which,
-                    limit: limits.max_values,
-                    found: extent.values,
-                }));
-            }
-            if extent.longest_path > limits.max_path_bytes {
+            let found = json.longest_path();
+            if found > limits.max_path_bytes {
                 findings.push(limit_exceeded(FindingDetail::PathTooLong {
                     segment: which,
                     limit: limits.max_path_bytes,
-                    found: extent.longest_path,
+                    found,
                 }));
             }
             Some(json)
@@ -923,9 +903,7 @@ fn document(payload: &Json, limits: &Limits) -> Document {
         Some(object @ Json::Object(_)) => string(object.get("id")),
         other => string(other),
     };
-    // As the values are listed: a payload with more has failed parse.
-    let mut types = strings(payload.get("type"));
-    types.truncate(limits.max_values);
+    let types = strings(payload.get("type"));
     // VCDM 2.0's types for each. One with both is checked as a credential, which fails
     // on what it is not.
     let has = |t: &str| types.iter().any(|s| s == t);
@@ -1015,13 +993,12 @@ fn classify(path: &Path<'_>) -> LeafClass {
     }
 }
 
-/// Every scalar in the payload, but for those [`Listing`] leaves out. An empty array or
-/// object counts against the limit and is not listed (DEVELOPMENT-PLAN.md, milestone 4).
+/// Every scalar in the payload, but for those not [`listed`]. An empty array or object
+/// counts against `Limits::max_values` and is not listed (DEVELOPMENT-PLAN.md, milestone 4).
 fn flatten(payload: &Json, limits: &Limits) -> Vec<Leaf> {
     let mut leaves = Vec::new();
-    let mut listing = Listing::new(limits);
     payload.each_value(&mut Path::default(), &mut |path, value| {
-        if listing.lists(path)
+        if listed(path, limits)
             && let Json::Scalar(value) = value
         {
             leaves.push(Leaf {
@@ -1030,7 +1007,6 @@ fn flatten(payload: &Json, limits: &Limits) -> Vec<Leaf> {
                 value: value.clone(),
             });
         }
-        listing.left > 0
     });
     leaves
 }

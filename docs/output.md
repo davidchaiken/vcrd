@@ -116,10 +116,10 @@ VCRD_UNSAFE=1 vcrd inspect examples/ed25519.jwt --format json 2>/dev/null | jq -
 
 The credential's claims (`credential.claims`), its metadata (`credential.metadata`) and
 the header (`format.header`) are each a list of values, one per JSON scalar, in input
-order. A header or payload with more values than the limit, 512, or a path over 512 bytes,
-fails parse; the lists then have the first values, up to the limit, and none at a path that
-long ([`parse.too_many_values`](findings.md#parse.too_many_values),
-[`parse.path_too_long`](findings.md#parse.path_too_long)):
+order. A header or payload with more values than the limit, 512, fails parse, and none of
+its values are listed ([`parse.too_many_values`](findings.md#parse.too_many_values)). One
+with a path over 512 bytes fails parse too, and only the values at paths that long are left
+out ([`parse.path_too_long`](findings.md#parse.path_too_long)):
 
 | Key | Present | Value |
 |---|---|---|

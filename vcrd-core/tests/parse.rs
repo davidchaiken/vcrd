@@ -162,7 +162,8 @@ fn payload_over_the_depth_limit() {
 
 /// The limit on values is for the header and the payload each, and counts an empty array
 /// or object as a value. At the limit both parse. Over it, the finding says which segment
-/// and how many values it has, and the result keeps the first, up to the limit.
+/// and how many values it has, and the result has nothing of that segment, whose values are
+/// counted before its JSON is parsed.
 #[test]
 fn more_values_than_the_limit() {
     let limits = |max_values| Limits {
@@ -195,10 +196,43 @@ fn more_values_than_the_limit() {
             "{finding:?}"
         );
     }
-    // Of the first three, only `a` is a scalar.
-    let document = report.parse.output().unwrap().document.as_ref().unwrap();
-    let paths: Vec<&str> = document.leaves.iter().map(|l| l.path.as_str()).collect();
-    assert_eq!(paths, ["a"]);
+    let kept = |report: &Report| {
+        let output = report.parse.output().unwrap();
+        (output.header.is_some(), output.document.is_some())
+    };
+    assert_eq!(kept(&report), (false, false));
+
+    // A segment over the limit does not hide the other.
+    let bytes = format!("{}.{}.AAAA", b64(four), b64(r#"{"a": 1}"#)).into_bytes();
+    let report = at(limits(3), &bytes);
+    assert_eq!(parse_findings(&report), [over]);
+    assert_eq!(kept(&report), (false, true));
+
+    // Text that is not JSON is refused for its count alone, as no parser sees it.
+    let bytes = format!(
+        "{}.{}.AAAA",
+        b64(r#"{"a": 1}"#),
+        b64(r#"{"a": [1, 2, 3, 4"#)
+    );
+    let report = at(limits(3), bytes.as_bytes());
+    assert_eq!(parse_findings(&report), [over]);
+}
+
+/// The scan that measures a segment's depth counts its values, so a segment over both limits
+/// is reported for both.
+#[test]
+fn a_segment_over_the_depth_and_the_value_limit() {
+    let limits = Limits {
+        max_depth: 1,
+        max_values: 1,
+        ..Limits::default()
+    };
+    let bytes = format!("{}.{}.AAAA", b64(r#"{"a": 1}"#), b64(r#"{"a": [1, 2]}"#));
+    let codes: Vec<_> = parse_findings(&at(limits, bytes.as_bytes()))
+        .into_iter()
+        .map(|(code, ..)| code)
+        .collect();
+    assert_eq!(codes, ["parse.nesting_too_deep", "parse.too_many_values"]);
 }
 
 /// The limit on a path's length, in bytes as the result writes it, for the header and the

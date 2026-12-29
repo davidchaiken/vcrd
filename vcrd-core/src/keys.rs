@@ -1,6 +1,7 @@
 //! Key resolution and provenance (REQUIREMENTS §10; ARCHITECTURE §8).
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use base64::Engine as _;
@@ -165,15 +166,12 @@ impl SymmetricKey {
         }
     }
 
-    /// Whether the two are one key for a proof under `algorithm`: one HMAC key under an
-    /// HMAC algorithm, the same octets under any other.
-    pub(crate) fn one_key(&self, other: &SymmetricKey, algorithm: Option<&str>) -> bool {
-        let block_keys =
-            algorithm.and_then(|a| Some((self.hmac_block_key(a)?, other.hmac_block_key(a)?)));
-        match block_keys {
-            Some((own, others)) => own == others,
-            None => self.octets() == other.octets(),
-        }
+    /// What two keys have in common when they are one key for a proof under `algorithm`: the
+    /// key HMAC uses under an HMAC algorithm, and the octets under any other.
+    fn key_under(&self, algorithm: Option<&str>) -> Vec<u8> {
+        algorithm
+            .and_then(|a| self.hmac_block_key(a))
+            .unwrap_or_else(|| self.octets().to_vec())
     }
 
     /// Whether this spelling of a key stands for it before `other`: the shorter first, then
@@ -500,11 +498,20 @@ impl KeyReport {
     /// The key as a finding names it, boxed so that a finding naming two keys stays
     /// small.
     pub(crate) fn reference(&self) -> Box<KeyRef> {
+        let mut reference = self.reference_without_members();
+        reference.members = self.members.clone();
+        reference
+    }
+
+    /// The same, but for the members holding it, for a finding about one of them: with all of
+    /// them, the findings for a key in many members would take space quadratic in the
+    /// members.
+    fn reference_without_members(&self) -> Box<KeyRef> {
         Box::new(KeyRef {
             kinds: self.kinds.clone(),
             method: self.method,
             location: self.location,
-            members: self.members.clone(),
+            members: Vec::new(),
             thumbprint: self.thumbprint.clone(),
         })
     }
@@ -794,31 +801,53 @@ pub(crate) struct CallerKeys<'a, F: Fn(KeyType<'_>) -> bool> {
 /// member whose key would verify is named (DEVELOPMENT-PLAN.md, milestone 2, decided
 /// 2026-11-24). Each key is listed once, with every member holding it: a public key by
 /// [`join`], which also joins it to the issuer or embedded key it is the same as, and a
-/// symmetric key by [`join_symmetric`].
-///
-/// Quadratic in the members, as each join searches the keys listed so far; the members
-/// are bounded by `Limits::max_key_set_bytes` (DEVELOPMENT-PLAN.md, milestone 3, noted
-/// 2026-11-24).
+/// symmetric key by [`join_symmetric`]. Maps say where each is listed, as a key set may have
+/// thousands of members (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
 pub(crate) fn add_members<F: Fn(KeyType<'_>) -> bool>(
     caller: &CallerKeys<'_, F>,
     resolution: &mut Resolution,
 ) {
+    // Public keys by thumbprint, the issuer and embedded keys' included.
+    let mut public: BTreeMap<String, usize> = BTreeMap::new();
+    for (at, listed) in resolution.keys.iter().enumerate() {
+        if let Some(thumbprint) = &listed.report.thumbprint {
+            public.entry(thumbprint.clone()).or_insert(at);
+        }
+    }
+    // Symmetric keys by what HMAC makes one key under the declared algorithm.
+    let mut symmetric: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
     for member in &caller.set.members {
         if !(caller.takes)(member.key_type()) {
             continue;
         }
         let report = member_report(member, caller.show_secrets);
+        let next = resolution.keys.len();
         match &member.key {
             MemberKey::Public(jwk) => {
                 if let Ok(key) = &jwk.key {
-                    join(resolution, report, Some(key.clone()));
+                    let at = *public.entry(jwk.thumbprint.clone()).or_insert(next);
+                    join(resolution, at, report, Some(key.clone()));
                 }
             }
             MemberKey::Symmetric { key, .. } => {
-                join_symmetric(resolution, report, key.clone(), caller.algorithm);
+                let shared = key.key_under(caller.algorithm);
+                let at = *symmetric.entry(shared).or_insert(next);
+                join_symmetric(resolution, at, report, key.clone());
             }
         }
     }
+}
+
+/// Where the key of each member is listed, by the member's position in the set's `keys`,
+/// for the members [`add_members`] added.
+fn where_listed(keys: &[ProofKey]) -> BTreeMap<usize, usize> {
+    let mut listed = BTreeMap::new();
+    for (at, key) in keys.iter().enumerate() {
+        for member in &key.report.members {
+            listed.entry(member.index).or_insert(at);
+        }
+    }
+    listed
 }
 
 /// One member of the caller's key set, against the declared algorithm and the header's
@@ -842,10 +871,6 @@ struct Standing<'a> {
 /// eligible; otherwise the sole eligible key; otherwise a refused key that stands in. The
 /// chosen key goes first, in the order of precedence. The other members' keys whose
 /// proofs are not correct are no longer listed: those keys did not sign.
-///
-/// Quadratic in the members, as each member's key is found by searching the keys' member
-/// lists; the members are bounded by `Limits::max_key_set_bytes` (DEVELOPMENT-PLAN.md,
-/// milestone 3, noted 2026-11-24).
 pub(crate) fn choose_caller_key<F: Fn(KeyType<'_>) -> bool>(
     hints: &KeyHints,
     caller: &CallerKeys<'_, F>,
@@ -856,15 +881,13 @@ pub(crate) fn choose_caller_key<F: Fn(KeyType<'_>) -> bool>(
         .as_deref()
         .map(|kid| resolve_kid(kid, hints.issuer.as_deref()));
     let strict = caller.set.checks == KeySetChecks::Strict;
+    let listed = where_listed(&resolution.keys);
     let standings: Vec<Standing<'_>> = caller
         .set
         .members
         .iter()
         .map(|member| {
-            let key = resolution
-                .keys
-                .iter()
-                .position(|k| k.report.members.iter().any(|m| m.index == member.index));
+            let key = listed.get(&member.index).copied();
             let check = check_member(member, caller.algorithm);
             let kid_differs =
                 matches!((&member.kid, &header_kid), (Some(own), Some(header)) if own != header);
@@ -977,13 +1000,9 @@ fn member_findings<F: Fn(KeyType<'_>) -> bool>(
             continue;
         };
         let member = Box::new(standing.member.reference());
-        // The key without its members: `member` names the one the finding is about, and
-        // `verify.key_set_key_repeated` names every member holding the key.
-        let reference = || {
-            let mut reference = key.report.reference();
-            reference.members.clear();
-            reference
-        };
+        // `member` names the one the finding is about, and `verify.key_set_key_repeated`
+        // names every member holding the key.
+        let reference = || key.report.reference_without_members();
         match &standing.check {
             MemberCheck::Excluded(exclusion) => findings.push((
                 ineligible,
@@ -1027,6 +1046,9 @@ fn member_findings<F: Fn(KeyType<'_>) -> bool>(
 /// eligible: its own parameters, then the alias, then the `kid`, which only strict checks
 /// refuse. `None` when a member holding it is eligible, as when two different keys give
 /// correct proofs.
+///
+/// Quadratic in the members at worst, as each such key searches all of them; there are few
+/// such keys, since only crafted ones give one signature two correct proofs.
 fn ineligible(index: usize, standings: &[Standing<'_>]) -> Option<Refusal> {
     let holding: Vec<&Standing<'_>> = standings.iter().filter(|s| s.key == Some(index)).collect();
     if holding.iter().any(|s| s.eligible) {
@@ -1083,7 +1105,12 @@ fn sole_eligible_key<F: Fn(KeyType<'_>) -> bool>(
         .map(KeySetMember::reference)
         .collect();
     report.refused = Some(Refusal::TypeUnsupported);
-    let index = join(resolution, report, None);
+    let index = resolution
+        .keys
+        .iter()
+        .position(|k| k.report.thumbprint.is_some() && k.report.thumbprint == report.thumbprint)
+        .unwrap_or(resolution.keys.len());
+    join(resolution, index, report, None);
     let key = resolution.keys.get(index)?.report.reference();
     let key_type = first.key_type();
     resolution.findings.push(Finding::error(
@@ -1128,47 +1155,31 @@ fn stand_in(
     resolution.keys.len().saturating_sub(1)
 }
 
-/// Lists a member's key, or joins it to the key with the same thumbprint: one key, with
-/// every kind it is and every member holding it. Returns where the key is.
-fn join(resolution: &mut Resolution, report: KeyReport, key: Option<PublicKey>) -> usize {
-    let same = report.thumbprint.as_ref().and_then(|thumbprint| {
-        resolution
-            .keys
-            .iter()
-            .position(|k| k.report.thumbprint.as_ref() == Some(thumbprint))
-    });
-    let Some(index) = same else {
-        resolution.keys.push(ProofKey {
+/// Joins a member's key to the one listed at `at`, which has the same thumbprint: one key,
+/// with every kind it is and every member holding it. With none listed there yet, lists it.
+fn join(resolution: &mut Resolution, at: usize, report: KeyReport, key: Option<PublicKey>) {
+    match resolution.keys.get_mut(at) {
+        None => resolution.keys.push(ProofKey {
             caller: Some(CallerPart::Listed),
             ..ProofKey::new(report, key.map(Key::Public))
-        });
-        return resolution.keys.len().saturating_sub(1);
-    };
-    if let Some(existing) = resolution.keys.get_mut(index) {
-        if !existing.report.kinds.contains(&KeySource::CallerSupplied) {
-            existing.report.kinds.insert(0, KeySource::CallerSupplied);
-            existing.caller = Some(CallerPart::Listed);
+        }),
+        Some(existing) => {
+            if !existing.report.kinds.contains(&KeySource::CallerSupplied) {
+                existing.report.kinds.insert(0, KeySource::CallerSupplied);
+                existing.caller = Some(CallerPart::Listed);
+            }
+            existing.report.members.extend(report.members);
         }
-        existing.report.members.extend(report.members);
     }
-    index
 }
 
-/// Lists a symmetric member's key, or adds the member to the listed key that HMAC makes
-/// the same key under the declared algorithm (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone
-/// 2, decided 2026-12-04). The listed key keeps the shortest `k` of its members, so that
-/// their order does not show. Only the caller's key set holds symmetric keys, so none is
-/// an issuer or embedded key.
-fn join_symmetric(
-    resolution: &mut Resolution,
-    report: KeyReport,
-    key: SymmetricKey,
-    algorithm: Option<&str>,
-) {
-    let same = resolution.keys.iter_mut().find(|proof_key| {
-        matches!(&proof_key.key, Some(Key::Symmetric(listed)) if listed.one_key(&key, algorithm))
-    });
-    match same {
+/// Adds a symmetric member to the key listed at `at`, which HMAC makes the same key under
+/// the declared algorithm (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone 2, decided
+/// 2026-12-04). With none listed there yet, lists it. The listed key keeps the shortest `k`
+/// of its members, so that their order does not show. Only the caller's key set holds
+/// symmetric keys, so none is an issuer or embedded key.
+fn join_symmetric(resolution: &mut Resolution, at: usize, report: KeyReport, key: SymmetricKey) {
+    match resolution.keys.get_mut(at) {
         None => resolution.keys.push(ProofKey {
             caller: Some(CallerPart::Listed),
             ..ProofKey::new(report, Some(Key::Symmetric(key)))
@@ -1594,6 +1605,7 @@ pub(crate) mod test_rsa {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key_set::test_sets;
 
     /// RFC 8037 appendix A.2's public key.
     const RFC8037_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
@@ -1736,7 +1748,133 @@ mod tests {
         );
     }
 
-    /// [`SymmetricKey::one_key`] against `hmac` itself: two keys give the same MAC under an
+    /// What the result says of a listed key: its kinds, its members' positions, its
+    /// thumbprint, and a symmetric key's octets and its `k`.
+    type Listed = (
+        Vec<KeySource>,
+        Vec<usize>,
+        Option<String>,
+        Option<Vec<u8>>,
+        Option<Revealed>,
+    );
+
+    fn listed(key: &ProofKey) -> Listed {
+        let octets = match &key.key {
+            Some(Key::Symmetric(symmetric)) => Some(symmetric.octets().to_vec()),
+            _ => None,
+        };
+        (
+            key.report.kinds.clone(),
+            key.report.members.iter().map(|m| m.index).collect(),
+            key.report.thumbprint.clone(),
+            octets,
+            key.report.secret.as_ref().and_then(|s| s.value.clone()),
+        )
+    }
+
+    /// The keys [`add_members`] should list after `keys`, the simple way: for each member, a
+    /// search of the keys listed so far, which the maps replaced (DEVELOPMENT-PLAN.md,
+    /// milestone 3, decided 2026-12-26).
+    fn simply_added(
+        mut keys: Vec<Listed>,
+        members: &[KeySetMember],
+        algorithm: Option<&str>,
+    ) -> Vec<Listed> {
+        for member in members {
+            match &member.key {
+                MemberKey::Public(jwk) if jwk.key.is_err() => {}
+                MemberKey::Public(jwk) => {
+                    let thumbprint = Some(jwk.thumbprint.clone());
+                    match keys.iter_mut().find(|key| key.2 == thumbprint) {
+                        Some((kinds, members, ..)) => {
+                            if !kinds.contains(&KeySource::CallerSupplied) {
+                                kinds.insert(0, KeySource::CallerSupplied);
+                            }
+                            members.push(member.index);
+                        }
+                        None => keys.push((
+                            vec![KeySource::CallerSupplied],
+                            vec![member.index],
+                            thumbprint,
+                            None,
+                            None,
+                        )),
+                    }
+                }
+                MemberKey::Symmetric { key, .. } => {
+                    let one_key = |octets: &[u8]| {
+                        let other = SymmetricKey::new(octets.to_vec());
+                        match algorithm.and_then(|a| key.hmac_block_key(a)) {
+                            Some(own) => other.hmac_block_key(algorithm.unwrap()) == Some(own),
+                            None => key.octets() == octets,
+                        }
+                    };
+                    let k = Some(Revealed::String(URL_SAFE_NO_PAD.encode(key.octets())));
+                    let same = |listed: &&mut Listed| listed.3.as_deref().is_some_and(one_key);
+                    match keys.iter_mut().find(same) {
+                        Some((_, members, _, octets, secret)) => {
+                            members.push(member.index);
+                            if key.precedes(&SymmetricKey::new(octets.clone().unwrap())) {
+                                *octets = Some(key.octets().to_vec());
+                                *secret = k;
+                            }
+                        }
+                        None => keys.push((
+                            vec![KeySource::CallerSupplied],
+                            vec![member.index],
+                            None,
+                            Some(key.octets().to_vec()),
+                            k,
+                        )),
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    proptest::proptest! {
+        /// Maps of where each key is listed give what searching the keys listed so far does,
+        /// for the members' keys, for an issuer key that is one of them or is not, and for
+        /// each member's key once all are listed.
+        #[test]
+        fn members_are_listed_as_searching_for_each_key_lists_them(
+            text in test_sets::random_set(),
+            algorithm in proptest::sample::select(vec![
+                None, Some("Ed25519"), Some("HS256"), Some("HS384"), Some("HS512"),
+            ]),
+            issuer in proptest::option::of(1u8..=4),
+        ) {
+            let set = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Lenient)
+                .unwrap();
+            let caller = CallerKeys {
+                set: &set,
+                algorithm,
+                takes: |_: KeyType<'_>| true,
+                algorithm_refused: false,
+                show_secrets: true,
+            };
+            let mut resolution = resolve(&KeyHints {
+                issuer: issuer.map(|seed| did_key(&[0xed, 0x01], &test_sets::ed25519(seed))),
+                ..KeyHints::default()
+            });
+            let before: Vec<Listed> = resolution.keys.iter().map(listed).collect();
+            add_members(&caller, &mut resolution);
+            let after: Vec<Listed> = resolution.keys.iter().map(listed).collect();
+            proptest::prop_assert_eq!(after, simply_added(before, &set.members, algorithm));
+
+            let listed = where_listed(&resolution.keys);
+            for member in &set.members {
+                let holds = |key: &ProofKey| {
+                    key.report.members.iter().any(|m| m.index == member.index)
+                };
+                let searched = resolution.keys.iter().position(holds);
+                proptest::prop_assert_eq!(listed.get(&member.index).copied(), searched);
+            }
+        }
+    }
+
+    /// [`SymmetricKey::key_under`] against `hmac` itself: two keys give the same MAC under an
     /// algorithm exactly when vcrd counts them one key. A key and that key with a zero
     /// octet appended are one while the longer fits the hash's block, 64 octets for SHA-256
     /// and 128 for SHA-384 and SHA-512; a key longer than the block is one with its hash
@@ -1787,11 +1925,9 @@ mod tests {
                 let case = format!("{} and {} octets, {algorithm}", first.len(), second.len());
                 let same_mac = mac(algorithm, first) == mac(algorithm, second);
                 assert_eq!(same_mac, one.contains(&algorithm), "{case}: the MACs");
-                assert_eq!(
-                    keys.0.one_key(&keys.1, Some(algorithm)),
-                    same_mac,
-                    "{case}: one key"
-                );
+                let one_key =
+                    keys.0.key_under(Some(algorithm)) == keys.1.key_under(Some(algorithm));
+                assert_eq!(one_key, same_mac, "{case}: one key");
             }
         }
     }

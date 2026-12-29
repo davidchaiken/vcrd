@@ -1,13 +1,13 @@
 //! How long verify takes, the key set's reading included, with a key set as large as
-//! `Limits::max_key_set_bytes` allows. That limit bounds the loops over a key set's
-//! members, each quadratic in the members (DEVELOPMENT-PLAN.md, milestone 3, noted
-//! 2026-11-24). Each set is made here, its members as short as the test can make them, so
-//! that a set at the limit holds as many as it can, with the key that decides last. Each
-//! kind of set is timed at a quarter, a half and all of the limit, so that the growth
-//! shows.
+//! `Limits::max_key_set_bytes` allows. The time should grow about in step with the members,
+//! as maps find each one's key; searching for it, as vcrd did at first, was quadratic
+//! (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26). Each set is made here, its
+//! members as short as the test can make them, so that a set at the limit holds as many as
+//! it can, with the key that decides last. Each kind of set is timed at a quarter, a half
+//! and all of the limit, so that the growth shows.
 //!
 //! Ignored, since the times depend on the machine and the build: `make test-timing` runs
-//! it, optimized, on demand, as when those loops or the limit change.
+//! it, optimized, on demand, as when those maps or the limit change.
 
 #[cfg(test)]
 mod support;
@@ -16,8 +16,8 @@ use helpers::time_up_to_the_limit;
 use support::{issuer_jwk, maced, oct_jwk_of, signed, unused_jwk};
 
 /// Members holding 16-bit `oct` keys, the shortest spelling with enough distinct keys,
-/// under an HS256 MAC: each is listed, compared with the keys listed before it under
-/// RFC 2104's padding, and proved, and the set's reading compares them under each HMAC
+/// under an HS256 MAC: each is looked up among the keys listed before it, under RFC 2104's
+/// padding, listed and proved, and before any proof the keys are compared under each HMAC
 /// algorithm. A key that short is too short for HS256, so its proof is not attempted;
 /// the key that decides is 256 bits, the least HS256 allows.
 #[test]
@@ -33,8 +33,8 @@ fn oct_members_under_hs256() {
 }
 
 /// Members holding Ed25519 keys under an Ed25519 signature: each is read and checked for
-/// weakness, listed, compared by thumbprint with the keys listed before it, and proved. The
-/// issuer's key decides.
+/// weakness, looked up by thumbprint among the keys listed before it, listed, and proved.
+/// The issuer's key decides.
 #[test]
 #[ignore = "times depend on the machine and the build: run with `make test-timing`"]
 fn ed25519_members_under_ed25519() {

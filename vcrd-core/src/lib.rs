@@ -44,7 +44,7 @@ pub use finding::{
     KeyRef, KeySetMemberProblem, KeySourceKind, LanguageValueProblem, MemberExclusion, MemberRef,
     NotDeciding, Occurrences, REPEATABLE, Severity, WeakKeyCriterion,
 };
-pub use json::{DuplicateName, Json, Member, nesting_depth};
+pub use json::{DuplicateName, Extent, Json, Member, extent};
 pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, KeySetSummary, NotJwkSet};
 pub use keys::{
     Jwk, Key, KeyProvenance, KeyReport, KeySecret, KeySource, PublicJwk, PublicKey, Refusal,
