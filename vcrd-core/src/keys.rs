@@ -939,6 +939,7 @@ pub(crate) fn choose_caller_key<F: Fn(KeyType<'_>) -> bool>(
     };
     let consulted =
         chosen.unwrap_or_else(|| stand_in(header_kid, caller.algorithm_refused, resolution));
+    let holders = Holders::of_each(&standings, resolution.keys.len());
     let keys = std::mem::take(&mut resolution.keys);
     let mut first = None;
     let mut rest = Vec::with_capacity(keys.len());
@@ -958,7 +959,9 @@ pub(crate) fn choose_caller_key<F: Fn(KeyType<'_>) -> bool>(
                     key.report.members.clear();
                     key.caller = None;
                 }
-                (true, true) => key.report.refused = ineligible(index, &standings),
+                (true, true) => {
+                    key.report.refused = holders.get(index).copied().and_then(Holders::refusal);
+                }
                 // Refusing the issuer key or an embedded key for a member's parameters
                 // would be wrong: the member's finding says why it is not eligible.
                 (true, false) => {}
@@ -1042,31 +1045,48 @@ fn member_findings<F: Fn(KeyType<'_>) -> bool>(
         }));
 }
 
-/// Why a listed key whose proof is correct may not decide, when no member holding it is
-/// eligible: its own parameters, then the alias, then the `kid`, which only strict checks
-/// refuse. `None` when a member holding it is eligible, as when two different keys give
-/// correct proofs.
-///
-/// Quadratic in the members at worst, as each such key searches all of them; there are few
-/// such keys, since only crafted ones give one signature two correct proofs.
-fn ineligible(index: usize, standings: &[Standing<'_>]) -> Option<Refusal> {
-    let holding: Vec<&Standing<'_>> = standings.iter().filter(|s| s.key == Some(index)).collect();
-    if holding.iter().any(|s| s.eligible) {
-        None
-    } else if holding
-        .iter()
-        .any(|s| matches!(s.check, MemberCheck::Excluded(_)))
-    {
-        Some(Refusal::ExcludedByMember)
-    } else if holding
-        .iter()
-        .any(|s| matches!(s.check, MemberCheck::Alias { .. }))
-    {
-        Some(Refusal::AlgAlias)
-    } else if holding.iter().any(|s| s.kid_differs) {
-        Some(Refusal::KidNotHeaderKid)
-    } else {
-        None
+/// What the members holding one listed key say of it: whether any is eligible, and whether
+/// any is not for each reason.
+#[derive(Clone, Copy, Default)]
+struct Holders {
+    eligible: bool,
+    excluded: bool,
+    alias: bool,
+    kid_differs: bool,
+}
+
+impl Holders {
+    /// For each of `keys` listed keys, by position, what its members say of it: one pass over
+    /// the members, however many keys there are.
+    fn of_each(standings: &[Standing<'_>], keys: usize) -> Vec<Holders> {
+        let mut each = vec![Holders::default(); keys];
+        for standing in standings {
+            if let Some(holders) = standing.key.and_then(|i| each.get_mut(i)) {
+                holders.eligible |= standing.eligible;
+                holders.excluded |= matches!(standing.check, MemberCheck::Excluded(_));
+                holders.alias |= matches!(standing.check, MemberCheck::Alias { .. });
+                holders.kid_differs |= standing.kid_differs;
+            }
+        }
+        each
+    }
+
+    /// Why a listed key whose proof is correct may not decide, when no member holding it is
+    /// eligible: its own parameters, then the alias, then the `kid`, which only strict checks
+    /// refuse. `None` when a member holding it is eligible, as when two different keys give
+    /// correct proofs.
+    fn refusal(self) -> Option<Refusal> {
+        if self.eligible {
+            None
+        } else if self.excluded {
+            Some(Refusal::ExcludedByMember)
+        } else if self.alias {
+            Some(Refusal::AlgAlias)
+        } else if self.kid_differs {
+            Some(Refusal::KidNotHeaderKid)
+        } else {
+            None
+        }
     }
 }
 
@@ -1870,6 +1890,75 @@ mod tests {
                 };
                 let searched = resolution.keys.iter().position(holds);
                 proptest::prop_assert_eq!(listed.get(&member.index).copied(), searched);
+            }
+        }
+    }
+
+    /// Why the key at `index` may not decide, the simple way: a scan of every member for each
+    /// key, which one pass over the members replaced.
+    fn simply_refused(index: usize, standings: &[Standing<'_>]) -> Option<Refusal> {
+        let holding: Vec<&Standing<'_>> =
+            standings.iter().filter(|s| s.key == Some(index)).collect();
+        if holding.iter().any(|s| s.eligible) {
+            None
+        } else if holding
+            .iter()
+            .any(|s| matches!(s.check, MemberCheck::Excluded(_)))
+        {
+            Some(Refusal::ExcludedByMember)
+        } else if holding
+            .iter()
+            .any(|s| matches!(s.check, MemberCheck::Alias { .. }))
+        {
+            Some(Refusal::AlgAlias)
+        } else if holding.iter().any(|s| s.kid_differs) {
+            Some(Refusal::KidNotHeaderKid)
+        } else {
+            None
+        }
+    }
+
+    proptest::proptest! {
+        /// One pass over the members gives each key the refusal that scanning them for it
+        /// does, whatever its members say of it, and none to a key no member holds, as one
+        /// listed after the members were looked at.
+        #[test]
+        fn one_pass_over_the_members_refuses_as_scanning_them_for_each_key_does(
+            members in proptest::collection::vec(
+                (
+                    proptest::option::of(0usize..4),
+                    proptest::prelude::any::<bool>(),
+                    0u8..3,
+                    proptest::prelude::any::<bool>(),
+                ),
+                0..12,
+            ),
+        ) {
+            let text = br#"{"keys": [{"kty": "oct", "k": "AAAA"}]}"#;
+            let set = KeySet::parse(text, &Limits::default(), KeySetChecks::Lenient).unwrap();
+            let standings: Vec<Standing<'_>> = members
+                .into_iter()
+                .map(|(key, eligible, check, kid_differs)| Standing {
+                    member: &set.members[0],
+                    key,
+                    correct: true,
+                    check: match check {
+                        0 => MemberCheck::Allowed,
+                        1 => MemberCheck::Alias { alg: "EdDSA".to_owned() },
+                        _ => MemberCheck::Excluded(MemberExclusion::Use { value: "enc".to_owned() }),
+                    },
+                    kid_differs,
+                    eligible,
+                })
+                .collect();
+            let holders = Holders::of_each(&standings, 4);
+            for index in 0..5 {
+                proptest::prop_assert_eq!(
+                    holders.get(index).copied().and_then(Holders::refusal),
+                    simply_refused(index, &standings),
+                    "key {}",
+                    index
+                );
             }
         }
     }
