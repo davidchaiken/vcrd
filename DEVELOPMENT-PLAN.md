@@ -1529,6 +1529,11 @@ timing test makes them. Maps, decided 2026-12-26, before slice 4.
   were the other choices. Shortened, two claims could show one path, and slice 6 names
   claims by path. The three defaults are provisional until slice 9 measures the corpus
   ([T6]).
+
+  In `text` and `plain`, the value is the last column of the header's, the claims' and the
+  metadata's tables (decided 2026-12-28), as in JSON it is the last key. `text` pads every
+  other column to its widest cell, so one value of 10,000 characters had made a 19 KB
+  credential 5 MB of text. Cutting long values short was the other choice.
 - *One finding for each kind of problem*, with `total` and `examples`, for every kind that
   can occur many times, in the same shape when it occurs once. Keeping one finding for each
   occurrence, with a list of the totals left out, was the other choice. A condition that

@@ -27,32 +27,32 @@ Proof
  JWK                  {"crv":"Ed25519","kty":"OKP","x":"mr_OeAx1DyiX4A43ybyqSq5M1eqR4HqXxtw69t3R2c0"}
 
 Header
- Path | Type   | Value                                                    | Visibility
-------+--------+----------------------------------------------------------+---------------
- alg  | string | EdDSA                                                    | non_sensitive
- cty  | string | vc                                                       | non_sensitive
- kid  | string | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N | non_sensitive
-      |        | #z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N        |
- typ  | string | vc+jwt                                                   | non_sensitive
+ Path | Type   | Visibility    | Value
+------+--------+---------------+----------------------------------------------------------
+ alg  | string | non_sensitive | EdDSA
+ cty  | string | non_sensitive | vc
+ kid  | string | non_sensitive | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
+      |        |               | #z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
+ typ  | string | non_sensitive | vc+jwt
 
 Claims
- Path                          | Type   | Value    | Visibility
--------------------------------+--------+----------+------------
- credentialSubject.degree.name | string | (masked) | masked
- credentialSubject.degree.type | string | (masked) | masked
- credentialSubject.id          | string | (masked) | masked
- id                            | string | (masked) | masked
+ Path                          | Type   | Visibility | Value
+-------------------------------+--------+------------+----------
+ credentialSubject.degree.name | string | masked     | (masked)
+ credentialSubject.degree.type | string | masked     | (masked)
+ credentialSubject.id          | string | masked     | (masked)
+ id                            | string | masked     | (masked)
 
 Metadata
- Path        | Type   | Value                                                    | Visibility
--------------+--------+----------------------------------------------------------+---------------
- @context[0] | string | https://www.w3.org/ns/credentials/v2                     | non_sensitive
- @context[1] | string | https://www.w3.org/ns/credentials/examples/v2            | non_sensitive
- issuer      | string | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N | non_sensitive
- type[0]     | string | VerifiableCredential                                     | non_sensitive
- type[1]     | string | ExampleDegreeCredential                                  | non_sensitive
- validFrom   | string | 2026-01-01T00:00:00Z                                     | non_sensitive
- validUntil  | string | 2031-01-01T00:00:00Z                                     | non_sensitive
+ Path        | Type   | Visibility    | Value
+-------------+--------+---------------+----------------------------------------------------------
+ @context[0] | string | non_sensitive | https://www.w3.org/ns/credentials/v2
+ @context[1] | string | non_sensitive | https://www.w3.org/ns/credentials/examples/v2
+ issuer      | string | non_sensitive | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
+ type[0]     | string | non_sensitive | VerifiableCredential
+ type[1]     | string | non_sensitive | ExampleDegreeCredential
+ validFrom   | string | non_sensitive | 2026-01-01T00:00:00Z
+ validUntil  | string | non_sensitive | 2031-01-01T00:00:00Z
 
 Findings
  Code                        | Attribution | Severity | Detail

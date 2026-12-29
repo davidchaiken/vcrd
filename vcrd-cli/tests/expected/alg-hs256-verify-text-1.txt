@@ -20,12 +20,12 @@ Proof
  Deciding proof key   caller-supplied key, from key set member 0 (kid https://issuer.example/keys/hs256)
 
 Claims
- Path                          | Type   | Value    | Visibility
--------------------------------+--------+----------+------------
- credentialSubject.degree.name | string | (masked) | masked
- credentialSubject.degree.type | string | (masked) | masked
- credentialSubject.id          | string | (masked) | masked
- id                            | string | (masked) | masked
+ Path                          | Type   | Visibility | Value
+-------------------------------+--------+------------+----------
+ credentialSubject.degree.name | string | masked     | (masked)
+ credentialSubject.degree.type | string | masked     | (masked)
+ credentialSubject.id          | string | masked     | (masked)
+ id                            | string | masked     | (masked)
 
 Findings
  Code                           | Attribution | Severity | Detail

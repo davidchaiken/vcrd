@@ -17,10 +17,10 @@ proofs[0].key_provenance.deciding: 0
 proofs[0].key_provenance.keys[0].kinds: issuer_identifier
 proofs[0].key_provenance.keys[0].method: did:key
 proofs[0].key_provenance.keys[0].proof: correct
-credential.claims.credentialSubject.degree.name: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.degree.type: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.id: type=string value=(masked) visibility=masked
-credential.claims.id: type=string value=(masked) visibility=masked
+credential.claims.credentialSubject.degree.name: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.degree.type: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.id: type=string visibility=masked value=(masked)
+credential.claims.id: type=string visibility=masked value=(masked)
 findings: 1 info finding (see --verbosity 2)
 not_evaluated.issuer_accreditation: reason=not_implemented
 not_evaluated.context_resolution: reason=not_implemented

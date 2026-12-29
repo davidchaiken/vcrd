@@ -515,8 +515,9 @@ it, is one finding: the phase runner groups the occurrences each phase reports, 
 attribution and severity, into a total and the first examples, up to a cap
 (`REPEATABLE` in `finding.rs` lists the codes). With these caps, the most vcrd prints for a
 credential at the default limits is under a megabyte, plus the length of the credential's
-own values; `vcrd-cli/tests/output_size.rs` holds it to that. One case is open: `text` pads
-every row of a table to its widest cell, so one very long value widens them all.
+own values; `vcrd-cli/tests/output_size.rs` holds it to that for each output format. `text`
+pads a table's columns to their widest cells, all but the last, so a value's column is
+always the last.
 
 An RSA key in a JWK, the header's `jwk` or a key set member, has the length of its modulus
 checked against its cap, from the octets of `n`, before `rsa` builds the key: building it

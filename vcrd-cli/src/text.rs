@@ -812,13 +812,15 @@ fn members_phrase(members: &[MemberView]) -> Option<String> {
 
 /// Values: the claims, the metadata or the header. The Visibility column says
 /// whether each is sensitive and, if so, whether it is shown, which is how `text` and
-/// `plain` report a reveal.
+/// `plain` report a reveal. The value comes last: `text` pads every other column to its
+/// widest cell, and a value can be as long as the input (DEVELOPMENT-PLAN.md, milestone 3,
+/// decided 2026-12-28).
 fn leaves(name: &'static str, title: &'static str, leaves: &[LeafView]) -> Section {
     let columns = vec![
         column("Path", "path"),
         column("Type", "type"),
-        column("Value", "value"),
         column("Visibility", "visibility"),
+        column("Value", "value"),
     ];
     let rows = leaves
         .iter()
@@ -827,8 +829,8 @@ fn leaves(name: &'static str, title: &'static str, leaves: &[LeafView]) -> Secti
             cells: vec![
                 text_cell(leaf.path.clone()),
                 text_cell(leaf.kind),
-                value_cell(name, leaf),
                 text_cell(leaf.visibility),
+                value_cell(name, leaf),
             ],
         })
         .collect();

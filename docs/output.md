@@ -499,6 +499,7 @@ vcrd verify examples/ed25519.jwt --now 2026-10-01T00:00:00Z
 
 ```text
  Status                passed
+ Input                 examples/ed25519.jwt
  Kind                  credential
  Issuer                did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
  Types                 VerifiableCredential, ExampleDegreeCredential
@@ -518,12 +519,12 @@ Proof
  Deciding proof key   issuer key, from did:key
 
 Claims
- Path                          | Type   | Value    | Visibility
--------------------------------+--------+----------+------------
- credentialSubject.degree.name | string | (masked) | masked
- credentialSubject.degree.type | string | (masked) | masked
- credentialSubject.id          | string | (masked) | masked
- id                            | string | (masked) | masked
+ Path                          | Type   | Visibility | Value
+-------------------------------+--------+------------+----------
+ credentialSubject.degree.name | string | masked     | (masked)
+ credentialSubject.degree.type | string | masked     | (masked)
+ credentialSubject.id          | string | masked     | (masked)
+ id                            | string | masked     | (masked)
 
 Findings
  Not shown   1 info finding (see --verbosity 2)
@@ -547,6 +548,8 @@ vcrd verify fixtures/exp-past.jwt --now 2026-10-01T00:00:00Z --format plain
 
 ```text
 status: verify_failed
+input.source: file
+input.path: fixtures/exp-past.jwt
 credential.kind: credential
 credential.issuer: did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
 credential.types: VerifiableCredential, ExampleDegreeCredential
@@ -563,10 +566,10 @@ proofs[0].key_provenance.deciding: 0
 proofs[0].key_provenance.keys[0].kinds: issuer_identifier
 proofs[0].key_provenance.keys[0].method: did:key
 proofs[0].key_provenance.keys[0].proof: correct
-credential.claims.credentialSubject.degree.name: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.degree.type: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.id: type=string value=(masked) visibility=masked
-credential.claims.id: type=string value=(masked) visibility=masked
+credential.claims.credentialSubject.degree.name: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.degree.type: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.id: type=string visibility=masked value=(masked)
+credential.claims.id: type=string visibility=masked value=(masked)
 findings[1]: code=verify.proof_expired attribution=input severity=error claim=exp now=2026-10-01T00:00:00Z skew_seconds=0 value=1780272000 value_date_time=2026-06-01T00:00:00Z
 findings: 1 info finding (see --verbosity 2)
 not_evaluated.issuer_accreditation: reason=not_implemented

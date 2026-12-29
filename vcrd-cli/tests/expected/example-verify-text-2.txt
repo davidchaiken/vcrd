@@ -27,21 +27,21 @@ Proof
  JWK                  {"crv":"Ed25519","kty":"OKP","x":"mr_OeAx1DyiX4A43ybyqSq5M1eqR4HqXxtw69t3R2c0"}
 
 Header
- Path | Type   | Value                                                    | Visibility
-------+--------+----------------------------------------------------------+---------------
- alg  | string | EdDSA                                                    | non_sensitive
- cty  | string | vc                                                       | non_sensitive
- kid  | string | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N | non_sensitive
-      |        | #z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N        |
- typ  | string | vc+jwt                                                   | non_sensitive
+ Path | Type   | Visibility    | Value
+------+--------+---------------+----------------------------------------------------------
+ alg  | string | non_sensitive | EdDSA
+ cty  | string | non_sensitive | vc
+ kid  | string | non_sensitive | did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
+      |        |               | #z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
+ typ  | string | non_sensitive | vc+jwt
 
 Claims
- Path                          | Type   | Value    | Visibility
--------------------------------+--------+----------+------------
- credentialSubject.degree.name | string | (masked) | masked
- credentialSubject.degree.type | string | (masked) | masked
- credentialSubject.id          | string | (masked) | masked
- id                            | string | (masked) | masked
+ Path                          | Type   | Visibility | Value
+-------------------------------+--------+------------+----------
+ credentialSubject.degree.name | string | masked     | (masked)
+ credentialSubject.degree.type | string | masked     | (masked)
+ credentialSubject.id          | string | masked     | (masked)
+ id                            | string | masked     | (masked)
 
 Findings
  Code                        | Attribution | Severity | Detail

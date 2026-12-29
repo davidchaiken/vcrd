@@ -105,9 +105,9 @@ mod helpers {
 
     use crate::support::{NOW, fixture, vcrd};
 
-    /// A parent's name, long enough that a few hundred paths with it in them are
-    /// megabytes.
-    const LONG_NAME: usize = 9_800;
+    /// The length of a parent's name, or of a value, long enough that a few hundred paths or
+    /// table rows with it in them are megabytes.
+    const LONG: usize = 9_800;
 
     /// How many names go under it.
     const NAMES: usize = 700;
@@ -139,7 +139,7 @@ mod helpers {
     /// Each hostile credential, by what it is made to repeat.
     pub fn credentials() -> Vec<(&'static str, Vec<u8>)> {
         let ordinary = payload(r#""type":["VerifiableCredential"],"credentialSubject":{"a":1}"#);
-        let long = "n".repeat(LONG_NAME);
+        let long = "n".repeat(LONG);
         let distinct = list(NAMES, |n| format!(r#""{n}":0"#));
         let repeated = list(NAMES, |n| format!(r#""{n}":0,"{n}":0"#));
         let many = |each: &str, count| list(count, |_| each.to_owned());
@@ -215,7 +215,27 @@ mod helpers {
                 "as many values at as long paths as allowed",
                 at_the_limits(),
             ),
+            ("one long value among many", one_long_value()),
         ]
+    }
+
+    /// A credential vcrd parses, with one long value among many short ones in the header
+    /// and in the claims: a table that pads each row to its widest cell repeats its length
+    /// in every row.
+    fn one_long_value() -> Vec<u8> {
+        let value = "v".repeat(LONG);
+        // Beside `alg` in the header, and a context, a type and the issuer in the payload.
+        let short = |others: usize| {
+            let count = Limits::default().max_values - others - 1;
+            list(count, |n| format!(r#""{n}":0"#))
+        };
+        jws(
+            &format!(r#"{{"alg":"EdDSA","long":"{value}",{}}}"#, short(1)),
+            &payload(&format!(
+                r#""type":["VerifiableCredential"],"credentialSubject":{{"long":"{value}",{}}}"#,
+                short(3)
+            )),
+        )
     }
 
     /// A credential vcrd parses, with as many values as the limits allow in the header and
