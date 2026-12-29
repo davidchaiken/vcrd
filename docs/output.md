@@ -116,7 +116,10 @@ VCRD_UNSAFE=1 vcrd inspect examples/ed25519.jwt --format json 2>/dev/null | jq -
 
 The credential's claims (`credential.claims`), its metadata (`credential.metadata`) and
 the header (`format.header`) are each a list of values, one per JSON scalar, in input
-order:
+order. A header or payload with more values than the limit, 512, or a path over 512 bytes,
+fails parse; the lists then have the first values, up to the limit, and none at a path that
+long ([`parse.too_many_values`](findings.md#parse.too_many_values),
+[`parse.path_too_long`](findings.md#parse.path_too_long)):
 
 | Key | Present | Value |
 |---|---|---|
@@ -243,7 +246,7 @@ One object for each of `parse`, `inspect` and `verify`, always in that order:
 | Key | Present | Value |
 |---|---|---|
 | `outcome` | always | what happened to the phase; see below |
-| `findings` | always | the kinds of condition this phase found: each finding code once, in the order first found. The top-level `findings` list has every occurrence, with its attribution, severity and detail, such as which segment or which member it concerns. |
+| `findings` | always | the kinds of condition this phase found: each finding code once, in the order first found. The top-level `findings` list has each one's attribution, severity and detail, such as which segment or which member it concerns. |
 | `blocked_by` | when `outcome` is `not_reached` because of an earlier phase | why the phase did not run; see below |
 
 ### `outcome`
@@ -430,7 +433,7 @@ vcrd verify credential.jwt --key-set issuer.jwks.json
 ## `findings`
 
 One entry for each condition found, in phase order. A phase's `findings` list names each
-kind of condition once; this list has every occurrence.
+kind of condition once; this list has the facts.
 
 | Key | Present | Value |
 |---|---|---|
@@ -439,6 +442,35 @@ kind of condition once; this list has every occurrence.
 | `attribution` | always | its most probable origin: `input`; `policy`, a limit the caller can change; `vcrd`, something vcrd does not support; or `environment`, such as missing key material |
 | `severity` | always | `error` fails the phase; `warning` and `info` do not |
 | `detail` | always | the facts of this condition, tagged by `type`, such as which segment or which JSON path it concerns |
+
+Some conditions can occur many times: once for each repeated member name, say, or for each
+key set member with private parameters. Such a condition has one entry, however many there
+are. Its `detail` has `total`, how many, and `examples`, the first of them, at most 10. The
+shape is the same when there is only one:
+
+```json
+{
+  "code": "inspect.duplicate_name",
+  "phase": "inspect",
+  "attribution": "input",
+  "severity": "error",
+  "detail": {
+    "examples": [
+      {
+        "count": 2,
+        "path": "credentialSubject.achievement.criteria.narrative",
+        "segment": "payload"
+      }
+    ],
+    "total": 1,
+    "type": "duplicate_name"
+  }
+}
+```
+
+[findings.md](findings.md) says which conditions these are: their entries have "Detail of
+each example". `text` and `plain` name each example by its place, such as
+`examples[0].path`.
 
 ## `not_evaluated`
 
@@ -757,7 +789,7 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `key_set_too_large` | The key set is over its size limit, 64 KiB, checked before it is parsed. No flag changes the limit before milestone 3's configuration file. |
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
-| `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions. `--key-set-checks lenient` reports each as a warning instead. |
+| `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions; with more than 10, it says how many there are and lists the first 10. `--key-set-checks lenient` reports them as warnings instead. |
 | `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. When the names came from the environment or the configuration file, the message says which. |
 
 The key set and `--algorithms` are read by verify alone; inspect ignores them, as it

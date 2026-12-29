@@ -42,7 +42,7 @@ pub use finding::{
     Attribution, Base64urlProblem, ClaimLocation, CritProblem, DateField, DidKeyProblem, Finding,
     FindingDetail, IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment,
     KeyRef, KeySetMemberProblem, KeySourceKind, LanguageValueProblem, MemberExclusion, MemberRef,
-    NotDeciding, Severity, WeakKeyCriterion,
+    NotDeciding, Occurrences, REPEATABLE, Severity, WeakKeyCriterion,
 };
 pub use json::{DuplicateName, Json, Member, nesting_depth};
 pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, KeySetSummary, NotJwkSet};

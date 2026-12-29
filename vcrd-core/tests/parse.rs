@@ -160,26 +160,90 @@ fn payload_over_the_depth_limit() {
     assert_eq!(report.input.depth, Some(3));
 }
 
-/// Flattening stops at the limit; what it reached is kept.
+/// The limit on values is for the header and the payload each, and counts an empty array
+/// or object as a value. At the limit both parse. Over it, the finding says which segment
+/// and how many values it has, and the result keeps the first, up to the limit.
 #[test]
-fn more_claims_than_the_limit() {
-    let report = at(
-        Limits {
-            max_claims: 3,
-            ..Limits::default()
-        },
-        &example(),
+fn more_values_than_the_limit() {
+    let limits = |max_values| Limits {
+        max_values,
+        ..Limits::default()
+    };
+    // Four values each: two scalars, an empty object and an empty array.
+    let four = r#"{"a": 1, "b": {}, "c": [[], {"d": 2}]}"#;
+    let bytes = format!("{}.{}.AAAA", b64(four), b64(four)).into_bytes();
+    assert_eq!(parse_findings(&at(limits(4), &bytes)), []);
+
+    let report = at(limits(3), &bytes);
+    let over = (
+        "parse.too_many_values",
+        Attribution::Policy,
+        Severity::Error,
     );
-    assert_eq!(
-        parse_findings(&report),
-        [(
-            "parse.too_many_claims",
-            Attribution::Policy,
-            Severity::Error
-        )]
-    );
+    assert_eq!(parse_findings(&report), [over, over]);
+    for (finding, which) in report
+        .parse
+        .findings()
+        .iter()
+        .zip([JwsSegment::Header, JwsSegment::Payload])
+    {
+        assert!(
+            matches!(
+                finding.detail,
+                FindingDetail::TooManyValues { segment, limit: 3, found: 4 } if segment == which
+            ),
+            "{finding:?}"
+        );
+    }
+    // Of the first three, only `a` is a scalar.
     let document = report.parse.output().unwrap().document.as_ref().unwrap();
-    assert_eq!(document.leaves.len(), 3);
+    let paths: Vec<&str> = document.leaves.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(paths, ["a"]);
+}
+
+/// The limit on a path's length, in bytes as the result writes it, for the header and the
+/// payload each. Over it, the finding has the longest path's length, and the result leaves
+/// out the values at paths that long and keeps the others.
+#[test]
+fn a_path_longer_than_the_limit() {
+    let limits = |max_path_bytes| Limits {
+        max_path_bytes,
+        ..Limits::default()
+    };
+    // The longest path is `["é"].b[0]`: eleven bytes, `é` being two.
+    let longest = r#"["é"].b[0]"#.len();
+    let json = r#"{"a": 1, "é": {"b": [2]}, "c": 3}"#;
+    let bytes = format!("{}.{}.AAAA", b64(json), b64(json)).into_bytes();
+    assert_eq!(parse_findings(&at(limits(longest), &bytes)), []);
+
+    let report = at(limits(longest - 1), &bytes);
+    let over = ("parse.path_too_long", Attribution::Policy, Severity::Error);
+    assert_eq!(parse_findings(&report), [over, over]);
+    for (finding, which) in report
+        .parse
+        .findings()
+        .iter()
+        .zip([JwsSegment::Header, JwsSegment::Payload])
+    {
+        assert!(
+            matches!(
+                finding.detail,
+                FindingDetail::PathTooLong { segment, found, .. }
+                    if segment == which && found == longest
+            ),
+            "{finding:?}"
+        );
+    }
+    let output = report.parse.output().unwrap();
+    let leaves = &output.document.as_ref().unwrap().leaves;
+    let paths: Vec<&str> = leaves.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(paths, ["a", "c"]);
+    let ctx = vcrd_core::Context::builder(vcrd_core::FixedClock(time::OffsetDateTime::UNIX_EPOCH))
+        .build();
+    let header = vcrd_core::render(output, &ctx).header.unwrap();
+    let shown = format!("{header:?}");
+    assert!(shown.contains(r#"path: "c""#), "{shown}");
+    assert!(!shown.contains("b[0]"), "{shown}");
 }
 
 #[test]

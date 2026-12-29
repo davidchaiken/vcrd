@@ -1531,7 +1531,9 @@ timing test makes them. Maps, decided 2026-12-26, before slice 4.
   ([T6]).
 - *One finding for each kind of problem*, with `total` and `examples`, for every kind that
   can occur many times, in the same shape when it occurs once. Keeping one finding for each
-  occurrence, with a list of the totals left out, was the other choice.
+  occurrence, with a list of the totals left out, was the other choice. A condition that
+  can occur only in a few places, such as the segments of a JWS, keeps a finding for each;
+  so does `verify.non_deciding_key_proof_correct`, one for each key `key_provenance` lists.
 - *The quadratic loops.* The five over a key set (`key_set.rs`'s `member`, `kids_repeated`,
   `repeated_positions` and the search of `groups` in `hmac_keys_repeated`; `keys.rs`'s
   `add_members` and `choose_caller_key`) become lookups in a `BTreeMap`, which needs no

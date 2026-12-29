@@ -131,7 +131,9 @@ mod helpers {
     /// the keys that do not decide are listed in, which follow the file.
     pub fn result(credential: &[u8], members: &[Member], checks: KeySetChecks) -> Vec<String> {
         let key_set = key_set(members);
-        if let Err(KeySetError::Rejected { problems }) = read(&key_set, checks) {
+        if let Err(KeySetError::Rejected { total, problems }) = read(&key_set, checks) {
+            // Which problems the error lists would depend on the order if it left any out.
+            assert_eq!(total, problems.len(), "a set with more than the examples");
             let mut problems: Vec<String> = problems
                 .iter()
                 .map(|p| match p {

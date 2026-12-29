@@ -282,6 +282,7 @@ pub struct Finding {
     pub attribution: Attribution,
     pub severity: Severity,
     pub detail: FindingDetail,    // one typed variant per condition; no prose
+    pub occurrences: Option<Box<Occurrences>>, // total and examples, if it can repeat
 }
 
 pub enum Attribution { Input, Policy, Vcrd, Environment }
@@ -370,7 +371,7 @@ disclosure, which is neither present nor absent (§10 [Q3]).
 |---|---|---|---|
 | `Report` | the complete result | core entry points | one per invocation; never a `Result` |
 | `PhaseOutcome<T>` | one phase's outcome | phase runner (§4) | `NotReached` only after a parse failure or under the blocking rule |
-| `Finding` | one condition found | any phase | typed detail, no prose |
+| `Finding` | one condition found; for one that can occur many times, how often it did and the first examples | any phase, grouped by the phase runner | typed detail, no prose |
 | `Document` | format-neutral view | format's parse | every credential-derived value is a `ClaimValue` |
 | `ClaimValue` | one claim leaf | format's parse | no plaintext accessor outside core's rendering (§7) |
 | `ProofDescriptor` | where a proof is, what it covers, and its own times | format's parse | carries key hints, never a resolved key |
@@ -379,7 +380,7 @@ disclosure, which is neither present nor absent (§10 [Q3]).
 | `ProofInput` | what a suite verifies | phase runner | carries no provenance (§5) |
 | `ContainedInput` | a credential found inside another | format's parse | bytes, media-type hint, and location; dispatched by the runner, not the format |
 | `Context` | everything injected | frontend | no default clock |
-| `Limits` | size, depth, claim-count, containment-depth and contained-count caps, the key set's size, and an RSA modulus's length | frontend, via `Context` | applied before the work they bound (§4) |
+| `Limits` | size, depth, value-count, path-length, containment-depth and contained-count caps, how many examples a finding holds, the key set's size, and an RSA modulus's length | frontend, via `Context` | applied before the work they bound (§4) |
 | `Registry` | available formats and suites | frontend | trait objects (§5) |
 
 ### The injected `Context`
@@ -496,11 +497,26 @@ REQUIREMENTS §6 requires a limit to run before the work it bounds. For a compac
    input's reported depth is the greater of the header's and the payload's.
 4. The segments are parsed. `serde_json`'s own fixed nesting limit of 128 remains as a
    second guard.
-5. The claim-count cap is applied while flattening claims.
+5. The values of the header and of the payload are counted, and the path to each measured,
+   in one walk linear in the segment's size, before any value is listed: a result writes a
+   path beside every value, so a long name over many values would make it many times the
+   input's size. The value-count cap counts scalars, and empty arrays and objects, which
+   take room in the input too. It also bounds the checks inspect makes that are quadratic
+   in the members of an object or the names in `crit`. Over either cap, the result lists
+   the first values, up to the cap, and none at a path over the other cap
+   (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
 6. Before the runner recurses into contained credentials, the contained-count cap is
    checked against the number the parse returned, and the containment-depth cap against
    the current depth. Each contained input then goes through steps 1 to 5 in its own
    right, so its size and depth are bounded by the same caps.
+
+A condition that can occur many times, once for each name, item or key set member that has
+it, is one finding: the phase runner groups the occurrences each phase reports, by code,
+attribution and severity, into a total and the first examples, up to a cap
+(`REPEATABLE` in `finding.rs` lists the codes). With these caps, the most vcrd prints for a
+credential at the default limits is under a megabyte, plus the length of the credential's
+own values; `vcrd-cli/tests/output_size.rs` holds it to that. One case is open: `text` pads
+every row of a table to its widest cell, so one very long value widens them all.
 
 An RSA key in a JWK, the header's `jwk` or a key set member, has the length of its modulus
 checked against its cap, from the octets of `n`, before `rsa` builds the key: building it
@@ -1264,7 +1280,7 @@ mechanism and its status:
 | false assurance from checks not performed | `not_evaluated` in every result | §3, §6 | implemented since milestone 1; every check and reason documented, tested by `vcrd-cli/tests/not_evaluated_reference.rs`, and each check's listing by `vcrd-core/tests/inspect.rs` |
 | verification steered to fetch key material from an attacker-chosen location | the blocking rule stops verify on a dangerous inspect failure | §4 | designed; no case implemented |
 | crash or exploit through malformed input | limits before JSON parsing; no panics; no `unsafe` (REQUIREMENTS §6) | §4 | implemented since milestone 1: the size and depth limits checked before the credential is parsed, and before the key set is, tested by `vcrd-core/tests/parse.rs` and `fixtures/deep-nesting.jwt`; `unsafe_code` forbidden, and `panic`, `unwrap_used`, `expect_used` and `indexing_slicing` denied outside tests, by the workspace's lints |
-| resource exhaustion, including RDF canonicalization | structural limits; a canonicalization budget | §4 | partial; canonicalization deferred with Data Integrity |
+| resource exhaustion, including RDF canonicalization | structural limits; a bound on the result's size; a canonicalization budget | §4 | partial: the result's size bounded since milestone 3, tested by `vcrd-cli/tests/output_size.rs`; canonicalization deferred with Data Integrity |
 | JSON-LD context substitution | pinned context cache; an unpinned context reported loudly | — | deferred with Data Integrity |
 | leakage of claim values through output | masked by default; every reveal recorded; canary test | §7 | implemented since milestone 1, tested by `vcrd-cli/tests/redaction.rs` and `output.rs`; a symmetric key's `k` masked too, since milestone 2's slice 8 |
 | network attacks: interception, SSRF, redirects | HTTPS only, resolved-address checks, size and redirect caps (REQUIREMENTS §12) | — | deferred; no network code yet |

@@ -150,9 +150,13 @@ pub enum KeySetError {
     NotJson { message: String },
     /// JSON, but not a JWK Set.
     NotJwkSet(NotJwkSet),
-    /// A JWK Set with problems, which [`KeySetChecks::Strict`] rejects: each, by the
-    /// position of its first member.
-    Rejected { problems: Vec<KeySetProblem> },
+    /// A JWK Set with problems, which [`KeySetChecks::Strict`] rejects: how many, and the
+    /// first of them by the position of each one's first member, at most
+    /// `Limits::max_examples`.
+    Rejected {
+        total: usize,
+        problems: Vec<KeySetProblem>,
+    },
 }
 
 /// What was found in place of a JWK Set (RFC 7517 §5).
@@ -239,9 +243,11 @@ impl KeySet {
             }
         }
         if checks == KeySetChecks::Strict {
-            let problems = set.problems();
+            let mut problems = set.problems();
             if !problems.is_empty() {
-                return Err(KeySetError::Rejected { problems });
+                let total = problems.len();
+                problems.truncate(limits.max_examples);
+                return Err(KeySetError::Rejected { total, problems });
             }
         }
         Ok(set)
@@ -718,8 +724,13 @@ impl fmt::Display for KeySetError {
             ),
             KeySetError::NotJson { message } => write!(f, "not JSON: {message}"),
             KeySetError::NotJwkSet(found) => write!(f, "{found}"),
-            KeySetError::Rejected { problems } => {
-                write!(f, "rejected by --key-set-checks strict: ")?;
+            KeySetError::Rejected { total, problems } => {
+                write!(f, "rejected by --key-set-checks strict")?;
+                let listed = problems.len();
+                if listed < *total {
+                    write!(f, ", {total} problems, the first {listed} of them")?;
+                }
+                write!(f, ": ")?;
                 for (i, problem) in problems.iter().enumerate() {
                     if i > 0 {
                         write!(f, "; ")?;
@@ -1190,10 +1201,10 @@ mod tests {
             )]
         );
         let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
-        let Err(KeySetError::Rejected { problems }) = strict else {
+        let Err(KeySetError::Rejected { total, problems }) = strict else {
             panic!("{strict:?}")
         };
-        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!((total, problems.len()), (1, 1), "{problems:?}");
     }
 
     /// An RSA member: one whose modulus is shorter than 2048 bits holds a weak key, as any
@@ -1262,10 +1273,48 @@ mod tests {
             ]
         );
         let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
-        let Err(KeySetError::Rejected { problems }) = strict else {
+        let Err(KeySetError::Rejected { total, problems }) = strict else {
             panic!("{strict:?}")
         };
-        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!((total, problems.len()), (2, 2), "{problems:?}");
+    }
+
+    /// A set with more problems than `Limits::max_examples` is rejected with how many it
+    /// has and the first of them, in the message too; with as many, all are named and
+    /// there is nothing to count.
+    #[test]
+    fn a_rejected_set_counts_its_problems_and_names_the_first() {
+        let max_examples = 2;
+        let limits = Limits {
+            max_examples,
+            ..Limits::default()
+        };
+        let rejected = |members: usize| {
+            let text = format!(r#"{{"keys": [{}]}}"#, vec!["{}"; members].join(", "));
+            KeySet::parse(text.as_bytes(), &limits, KeySetChecks::Strict).unwrap_err()
+        };
+        let why = |index| format!("member {index} is one RFC 7517 §5 says to ignore (no kty)");
+        let over = rejected(max_examples + 1);
+        assert!(
+            matches!(&over, KeySetError::Rejected { total: 3, problems } if problems.len() == 2),
+            "{over:?}"
+        );
+        assert_eq!(
+            over.to_string(),
+            format!(
+                "rejected by --key-set-checks strict, 3 problems, the first 2 of them: {}; {}",
+                why(0),
+                why(1)
+            )
+        );
+        assert_eq!(
+            rejected(max_examples).to_string(),
+            format!(
+                "rejected by --key-set-checks strict: {}; {}",
+                why(0),
+                why(1)
+            )
+        );
     }
 
     /// The caller's secrets stay out of debug output, as the credential's claims do

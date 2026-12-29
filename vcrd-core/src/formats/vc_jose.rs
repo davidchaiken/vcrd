@@ -14,7 +14,7 @@ use crate::finding::{
     Attribution, Base64urlProblem, ClaimLocation, CritProblem, Finding, FindingDetail, JwkProblem,
     JwsJsonSyntax, JwsSegment, Severity,
 };
-use crate::json::{Json, Step, nesting_depth, path_string};
+use crate::json::{Json, Path, Step, nesting_depth};
 use crate::keys::{self, Jwk, PRIVATE_MEMBERS};
 use crate::registry::{CredentialFormat, Detection, FormatId, ProfileId};
 use crate::report::{
@@ -270,6 +270,10 @@ const REGISTERED_HEADER_PARAMETERS: &[&str] = &[
 /// RFC 7515 §4.1.11's rules for the value of `crit`. Whether vcrd implements the
 /// extensions a well-formed `crit` lists is verify's question (DEVELOPMENT-PLAN.md,
 /// milestone 1).
+///
+/// Quadratic in the names listed, as each is compared with those already seen and with
+/// the header's members; `Limits::max_values` bounds both (DEVELOPMENT-PLAN.md, milestone
+/// 3, decided 2026-12-26).
 fn check_crit(crit: &Json, header: &Json, findings: &mut Vec<Finding>) {
     let mut invalid =
         |problem| findings.push(inspect_error(FindingDetail::CritInvalid { problem }));
@@ -303,12 +307,17 @@ fn check_crit(crit: &Json, header: &Json, findings: &mut Vec<Finding>) {
 /// The extensions a `crit` array lists, for the suite to implement or refuse (RFC 7515
 /// §4.1.11), each once. A name RFC 7515 defines is no extension, and is left out;
 /// inspect reports it, and any other way `crit` is malformed.
-fn extensions(header: &Json) -> Vec<String> {
+///
+/// Quadratic in the names listed, as each is compared with those already kept.
+/// `Limits::max_values` bounds them: a header over it fails parse, and only that many
+/// names are read (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+fn extensions(header: &Json, limits: &Limits) -> Vec<String> {
     let Some(Json::Array(items)) = header.get("crit") else {
         return Vec::new();
     };
     let mut names: Vec<String> = Vec::new();
-    for name in items.iter().filter_map(Json::as_str) {
+    let items = items.iter().take(limits.max_values);
+    for name in items.filter_map(Json::as_str) {
         if !REGISTERED_HEADER_PARAMETERS.contains(&name) && !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
@@ -511,6 +520,10 @@ fn jwt_claims(
 /// as a header parameter SHOULD be identical to the claim. RFC 7515's own parameters are
 /// not claims, and `iss` is compared with the issuer instead (§4.1.2). A name repeated
 /// in the header is compared once, by the value the parse kept.
+///
+/// Quadratic in the header's members, as each name is searched for among those already
+/// compared, the payload's and the header's; `Limits::max_values` bounds the members of
+/// each (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
 fn replicated_claims(header: &JoseHeader, payload: &Json, findings: &mut Vec<Finding>) {
     let mut compared: Vec<&str> = Vec::new();
     for member in header.parsed.members().unwrap_or_default() {
@@ -653,7 +666,7 @@ fn parse_compact(bytes: &[u8], limits: &Limits, findings: &mut Vec<Finding>) -> 
         }
     };
 
-    let mut document = payload.as_ref().map(|p| document(p, limits, findings));
+    let mut document = payload.as_ref().map(|p| document(p, limits));
     if let (Some(document), Some(payload), Some(header), Some(signature)) = (
         document.as_mut(),
         payload.as_ref(),
@@ -679,63 +692,92 @@ fn parse_compact(bytes: &[u8], limits: &Limits, findings: &mut Vec<Finding>) -> 
             material: ProofMaterial::Jws {
                 signing_input: [header_b64, b".", payload_b64].concat(),
                 signature,
-                critical: extensions(&header.parsed),
+                critical: extensions(&header.parsed, limits),
             },
             times: proof_times(payload),
         });
     }
     ParseOutput {
         document,
-        header: header.as_ref().map(|h| classed_header(&h.parsed)),
+        header: header.as_ref().map(|h| classed_header(&h.parsed, limits)),
         detail: Some(FormatDetail::VcJose(VcJoseDetail { header, payload })),
         depth,
         contained: Vec::new(),
     }
 }
 
-/// The header, whole, for rendering. Header values are metadata, shown in full,
-/// except the private-key members of a `jwk`, which are cryptographic secrets (RFC 7518
-/// §6; RFC 8037 §2). Everything inside one, such as the items of `oth`, is too.
-fn classed_header(header: &Json) -> ClassedJson {
-    let Json::Object(members) = header else {
-        return classed(header, LeafClass::Metadata);
-    };
-    let member = |name: &str, value: &Json| match value {
-        Json::Object(jwk) if name == "jwk" => ClassedJson::Object(
-            jwk.iter()
-                .map(|m| {
-                    let class = if PRIVATE_MEMBERS.contains(&m.name.as_str()) {
-                        LeafClass::Secret
-                    } else {
-                        LeafClass::Metadata
-                    };
-                    (m.name.clone(), classed(&m.value, class))
-                })
-                .collect(),
-        ),
-        other => classed(other, LeafClass::Metadata),
-    };
-    ClassedJson::Object(
-        members
-            .iter()
-            .map(|m| (m.name.clone(), member(&m.name, &m.value)))
-            .collect(),
-    )
+/// Which of a segment's values the result lists: the first `Limits::max_values`, but none
+/// whose path is over `Limits::max_path_bytes`. In a segment that parses, that is every
+/// one; in one over either limit, it keeps the result small.
+struct Listing {
+    left: usize,
+    max_path_bytes: usize,
 }
 
-/// Every scalar in `json` in one class.
-fn classed(json: &Json, class: LeafClass) -> ClassedJson {
-    match json {
-        Json::Scalar(value) => ClassedJson::Scalar(class, value.clone()),
-        Json::Array(items) => {
-            ClassedJson::Array(items.iter().map(|item| classed(item, class)).collect())
+impl Listing {
+    fn new(limits: &Limits) -> Self {
+        Listing {
+            left: limits.max_values,
+            max_path_bytes: limits.max_path_bytes,
         }
+    }
+
+    /// Whether to list the next value, the one at `path`.
+    fn lists(&mut self, path: &Path<'_>) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left = self.left.saturating_sub(1);
+        path.text().len() <= self.max_path_bytes
+    }
+}
+
+/// The header, whole, for rendering, but for the values [`Listing`] leaves out.
+fn classed_header(header: &Json, limits: &Limits) -> ClassedJson {
+    // Only a scalar can be left out, and the header is an object.
+    classed(header, &mut Path::default(), &mut Listing::new(limits))
+        .unwrap_or_else(|| ClassedJson::Object(Vec::new()))
+}
+
+/// `json`, each scalar in its class as a header value; `None` for a scalar left out.
+fn classed<'a>(json: &'a Json, path: &mut Path<'a>, listing: &mut Listing) -> Option<ClassedJson> {
+    let mut at = |step, value| {
+        path.push(step);
+        let classed = classed(value, path, listing);
+        path.pop();
+        classed
+    };
+    Some(match json {
+        Json::Scalar(value) => {
+            if !listing.lists(path) {
+                return None;
+            }
+            ClassedJson::Scalar(header_class(path), value.clone())
+        }
+        Json::Array(items) => ClassedJson::Array(
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| at(Step::Index(index), item))
+                .collect(),
+        ),
         Json::Object(members) => ClassedJson::Object(
             members
                 .iter()
-                .map(|m| (m.name.clone(), classed(&m.value, class)))
+                .filter_map(|m| Some((m.name.clone(), at(Step::Name(&m.name), &m.value)?)))
                 .collect(),
         ),
+    })
+}
+
+/// Header values are metadata, shown in full, except the private-key members of a `jwk`,
+/// which are cryptographic secrets (RFC 7518 §6; RFC 8037 §2). Everything inside one, such
+/// as the items of `oth`, is too.
+fn header_class(path: &Path<'_>) -> LeafClass {
+    let mut names = path.names();
+    match (names.next(), names.next()) {
+        (Some("jwk"), Some(member)) if PRIVATE_MEMBERS.contains(&member) => LeafClass::Secret,
+        _ => LeafClass::Metadata,
     }
 }
 
@@ -806,8 +848,11 @@ fn decode(segment: &[u8], which: JwsSegment) -> Result<Vec<u8>, Finding> {
     })
 }
 
-/// Decodes a segment and parses it as a JSON object, checking its depth first
-/// (ARCHITECTURE §4). Records the depth, and a finding for anything wrong.
+/// Decodes a segment and parses it as a JSON object, checking its depth first, and how
+/// many values it has and how long their paths are before anything lists them
+/// (ARCHITECTURE §4). Records the depth, and a finding for anything wrong. An object with
+/// too many values or too long a path is still returned: [`Listing`] keeps what the
+/// result shows of it small.
 fn decode_object(
     segment: &[u8],
     which: JwsSegment,
@@ -833,7 +878,24 @@ fn decode_object(
         return None;
     }
     match Json::parse(&decoded) {
-        Ok(json @ Json::Object(_)) => Some(json),
+        Ok(json @ Json::Object(_)) => {
+            let extent = json.extent();
+            if extent.values > limits.max_values {
+                findings.push(limit_exceeded(FindingDetail::TooManyValues {
+                    segment: which,
+                    limit: limits.max_values,
+                    found: extent.values,
+                }));
+            }
+            if extent.longest_path > limits.max_path_bytes {
+                findings.push(limit_exceeded(FindingDetail::PathTooLong {
+                    segment: which,
+                    limit: limits.max_path_bytes,
+                    found: extent.longest_path,
+                }));
+            }
+            Some(json)
+        }
         Ok(Json::Scalar(_) | Json::Array(_)) => {
             findings.push(parse_error(FindingDetail::JsonNotObject { segment: which }));
             None
@@ -855,19 +917,15 @@ fn string(json: Option<&Json>) -> Option<String> {
 
 /// The payload's projection. Its proof is added by the caller, once the header and
 /// signature have decoded too.
-fn document(payload: &Json, limits: &Limits, findings: &mut Vec<Finding>) -> Document {
+fn document(payload: &Json, limits: &Limits) -> Document {
     // A URL, or an object whose `id` is one (VCDM 2.0 §4.7).
     let issuer = match payload.get("issuer") {
         Some(object @ Json::Object(_)) => string(object.get("id")),
         other => string(other),
     };
-    let mut leaves = Vec::new();
-    if !flatten(payload, &mut Vec::new(), &mut leaves, limits.max_claims) {
-        findings.push(limit_exceeded(FindingDetail::TooManyClaims {
-            limit: limits.max_claims,
-        }));
-    }
-    let types = strings(payload.get("type"));
+    // As the values are listed: a payload with more has failed parse.
+    let mut types = strings(payload.get("type"));
+    types.truncate(limits.max_values);
     // VCDM 2.0's types for each. One with both is checked as a credential, which fails
     // on what it is not.
     let has = |t: &str| types.iter().any(|s| s == t);
@@ -883,7 +941,7 @@ fn document(payload: &Json, limits: &Limits, findings: &mut Vec<Finding>) -> Doc
         issuer,
         valid_from: timestamp(payload.get("validFrom")),
         valid_until: timestamp(payload.get("validUntil")),
-        leaves,
+        leaves: flatten(payload, limits),
         proofs: Vec::new(),
     }
 }
@@ -945,11 +1003,8 @@ const METADATA: &[&str] = &[
     "exp",
 ];
 
-fn classify(path: &[Step<'_>]) -> LeafClass {
-    let mut names = path.iter().filter_map(|s| match s {
-        Step::Name(name) => Some(*name),
-        Step::Index(_) => None,
-    });
+fn classify(path: &Path<'_>) -> LeafClass {
+    let mut names = path.names();
     match names.next() {
         Some(first) if METADATA.contains(&first) => LeafClass::Metadata,
         // The status entry's type, but not the rest of the entry (VCDM 2.0 §4.10).
@@ -960,40 +1015,24 @@ fn classify(path: &[Step<'_>]) -> LeafClass {
     }
 }
 
-/// Appends every scalar in `json` to `leaves`, stopping at `limit` leaves in all,
-/// the claim-count limit applied while flattening (ARCHITECTURE §4). Returns
-/// whether it finished.
-fn flatten<'a>(
-    json: &'a Json,
-    path: &mut Vec<Step<'a>>,
-    leaves: &mut Vec<Leaf>,
-    limit: usize,
-) -> bool {
-    match json {
-        Json::Scalar(value) => {
-            if leaves.len() >= limit {
-                return false;
-            }
+/// Every scalar in the payload, but for those [`Listing`] leaves out. An empty array or
+/// object counts against the limit and is not listed (DEVELOPMENT-PLAN.md, milestone 4).
+fn flatten(payload: &Json, limits: &Limits) -> Vec<Leaf> {
+    let mut leaves = Vec::new();
+    let mut listing = Listing::new(limits);
+    payload.each_value(&mut Path::default(), &mut |path, value| {
+        if listing.lists(path)
+            && let Json::Scalar(value) = value
+        {
             leaves.push(Leaf {
-                path: path_string(path),
+                path: path.text().to_owned(),
                 class: classify(path),
                 value: value.clone(),
             });
-            true
         }
-        Json::Array(items) => items.iter().enumerate().all(|(index, item)| {
-            path.push(Step::Index(index));
-            let finished = flatten(item, path, leaves, limit);
-            path.pop();
-            finished
-        }),
-        Json::Object(members) => members.iter().all(|member| {
-            path.push(Step::Name(&member.name));
-            let finished = flatten(&member.value, path, leaves, limit);
-            path.pop();
-            finished
-        }),
-    }
+        listing.left > 0
+    });
+    leaves
 }
 
 #[cfg(test)]
@@ -1002,8 +1041,7 @@ mod tests {
 
     fn leaves(payload: &str) -> Vec<(String, LeafClass)> {
         let json = Json::parse(payload.as_bytes()).unwrap();
-        let mut leaves = Vec::new();
-        assert!(flatten(&json, &mut Vec::new(), &mut leaves, usize::MAX));
+        let leaves = flatten(&json, &Limits::default());
         leaves.into_iter().map(|l| (l.path, l.class)).collect()
     }
 

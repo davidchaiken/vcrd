@@ -10,7 +10,7 @@
 # default set, and all features. cargo-hack prints each build's cargo command
 # before running it; that is the command to rerun one build on its own, with a
 # test name added to narrow it further. Every step runs even when an earlier one
-# fails, and the failures are listed at the end.
+# fails. How long each step took is listed at the end, and then the failures.
 #
 # Each build selects one package (cargo-hack passes vcrd-core's manifest path;
 # the vcrd-cli steps pass -p), never the workspace: cargo merges the features of
@@ -36,13 +36,15 @@ case "${1-}" in
 esac
 
 failed=()
+took=()
 
-# step NAME COMMAND...: runs COMMAND, and records NAME if it fails.
+# step NAME COMMAND...: runs COMMAND, and records how long it took, and NAME if it fails.
 step() {
-  local name=$1
+  local name=$1 start=$SECONDS
   shift
   echo "==> $name"
   if ! "$@"; then failed+=("$name"); fi
+  took+=("$(printf '%4d s  %s' $((SECONDS - start)) "$name")")
 }
 
 # must_fail FEATURES MESSAGE: vcrd-cli must refuse to build with only these
@@ -87,6 +89,10 @@ step "vcrd-cli with no format (must fail)" \
   must_fail "" "vcrd-cli needs at least one credential format feature"
 step "vcrd-cli with no proof suite (must fail)" \
   must_fail "vc-jose" "vcrd-cli needs at least one proof suite feature"
+
+echo
+echo "Time taken:"
+printf '%s\n' "${took[@]}"
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo >&2

@@ -606,7 +606,8 @@ fn checks_the_form_of_crit() {
             .inspect
             .findings()
             .iter()
-            .map(|f| match &f.detail {
+            .flat_map(|f| f.examples())
+            .map(|detail| match detail {
                 FindingDetail::CritInvalid { problem } => problem.clone(),
                 other => panic!("{other:?}"),
             })
@@ -648,7 +649,8 @@ fn reports_each_duplicate_member_name() {
         .inspect
         .findings()
         .iter()
-        .filter_map(|f| match &f.detail {
+        .flat_map(|f| f.examples())
+        .filter_map(|detail| match detail {
             FindingDetail::DuplicateName {
                 segment,
                 path,
@@ -1088,14 +1090,15 @@ fn checks_names_and_descriptions() {
         .inspect
         .findings()
         .iter()
-        .map(|f| {
+        .flat_map(|f| {
             assert_eq!(f.severity, Severity::Warning, "{f:?}");
-            match &f.detail {
-                FindingDetail::LanguageValueInvalid { path, problem } => {
-                    (path.clone(), problem.clone())
-                }
-                other => panic!("{other:?}"),
+            f.examples()
+        })
+        .map(|detail| match detail {
+            FindingDetail::LanguageValueInvalid { path, problem } => {
+                (path.clone(), problem.clone())
             }
+            other => panic!("{other:?}"),
         })
         .collect();
     assert_eq!(

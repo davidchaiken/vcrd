@@ -875,10 +875,16 @@ fn findings(listed: &[(usize, &FindingView)]) -> Section {
 }
 
 /// A finding's detail as name and value pairs, nested objects flattened to dotted
-/// names. `type` is left out: the code already says it.
+/// names, and a repeated condition's examples to a name for each, such as
+/// `examples[0].path`. `type` is left out: the code already says it.
 fn detail_pairs(detail: &Value) -> Vec<(String, String)> {
     fn walk(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
         match value {
+            Value::Array(examples) if prefix == "examples" => {
+                for (index, example) in examples.iter().enumerate() {
+                    walk(&format!("{prefix}[{index}]"), example, out);
+                }
+            }
             Value::Object(members) => {
                 for (name, value) in members {
                     let name = if prefix.is_empty() {

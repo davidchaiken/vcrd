@@ -83,8 +83,53 @@ impl Json {
         }
     }
 
+    /// Calls `visit` with each value and its path, in input order, until it returns
+    /// false, and returns whether it never did. The values are those
+    /// `Limits::max_values` counts: the scalars, and the empty arrays and objects.
+    #[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+    pub(crate) fn each_value<'a>(
+        &'a self,
+        path: &mut Path<'a>,
+        visit: &mut impl FnMut(&Path<'a>, &'a Json) -> bool,
+    ) -> bool {
+        match self {
+            Json::Array(items) if !items.is_empty() => {
+                items.iter().enumerate().all(|(index, item)| {
+                    path.push(Step::Index(index));
+                    let go_on = item.each_value(path, visit);
+                    path.pop();
+                    go_on
+                })
+            }
+            Json::Object(members) if !members.is_empty() => members.iter().all(|member| {
+                path.push(Step::Name(&member.name));
+                let go_on = member.value.each_value(path, visit);
+                path.pop();
+                go_on
+            }),
+            value => visit(path, value),
+        }
+    }
+
+    /// How many values there are, and how long the longest path to one is. Linear in the
+    /// JSON's size, however long its names are.
+    #[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+    pub(crate) fn extent(&self) -> Extent {
+        let mut extent = Extent::default();
+        self.each_value(&mut Path::default(), &mut |path, _| {
+            extent.values = extent.values.saturating_add(1);
+            extent.longest_path = extent.longest_path.max(path.text().len());
+            true
+        });
+        extent
+    }
+
     /// Every member name that repeats within one object, with its path and how many
     /// times it appears, in the order the names first appear.
+    ///
+    /// Quadratic in an object's members, as each name is compared with those already
+    /// counted; `Limits::max_values` bounds the members of a header or payload inspected
+    /// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
     pub fn duplicate_names(&self) -> Vec<DuplicateName> {
         let mut found = Vec::new();
         self.collect_duplicates(&mut Vec::new(), &mut found);
@@ -136,10 +181,57 @@ pub struct DuplicateName {
     pub count: usize,
 }
 
+/// How much of a JSON document there is to list: see [`Json::extent`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+pub(crate) struct Extent {
+    pub values: usize,
+    /// In bytes, as [`path_string`] writes it.
+    pub longest_path: usize,
+}
+
 /// One step of a path from a document's root.
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Step<'a> {
     Name(&'a str),
     Index(usize),
+}
+
+/// The path to where a walk has reached, with its text, which each step adds to and takes
+/// from, so that a walk writes each name once however many values are under it.
+#[derive(Debug, Default)]
+#[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+pub(crate) struct Path<'a> {
+    /// Each step, with the length of the text before it.
+    steps: Vec<(Step<'a>, usize)>,
+    text: String,
+}
+
+#[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+impl<'a> Path<'a> {
+    pub fn push(&mut self, step: Step<'a>) {
+        self.steps.push((step, self.text.len()));
+        push_step(&mut self.text, step);
+    }
+
+    pub fn pop(&mut self) {
+        if let Some((_, length)) = self.steps.pop() {
+            self.text.truncate(length);
+        }
+    }
+
+    /// As [`path_string`] writes it.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The names on the path, without the indices.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.steps.iter().filter_map(|(step, _)| match step {
+            Step::Name(name) => Some(*name),
+            Step::Index(_) => None,
+        })
+    }
 }
 
 /// `credentialSubject.degree.name`, `type[1]`. A name that is not a plain identifier
@@ -147,22 +239,26 @@ pub(crate) enum Step<'a> {
 pub(crate) fn path_string(path: &[Step<'_>]) -> String {
     let mut out = String::new();
     for step in path {
-        match step {
-            Step::Index(index) => out.push_str(&format!("[{index}]")),
-            Step::Name(name) if is_plain(name) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(name);
-            }
-            Step::Name(name) => {
-                out.push('[');
-                push_json_string(&mut out, name);
-                out.push(']');
-            }
-        }
+        push_step(&mut out, *step);
     }
     out
+}
+
+fn push_step(out: &mut String, step: Step<'_>) {
+    match step {
+        Step::Index(index) => out.push_str(&format!("[{index}]")),
+        Step::Name(name) if is_plain(name) => {
+            if !out.is_empty() {
+                out.push('.');
+            }
+            out.push_str(name);
+        }
+        Step::Name(name) => {
+            out.push('[');
+            push_json_string(out, name);
+            out.push(']');
+        }
+    }
 }
 
 fn is_plain(name: &str) -> bool {

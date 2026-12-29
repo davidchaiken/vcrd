@@ -121,12 +121,13 @@ pub(crate) fn run(bytes: &[u8], ctx: &Context, registry: &Registry, last: Phase)
     } else {
         None
     };
+    let max_examples = ctx.limits().max_examples;
     Report {
         input,
         key_set,
-        parse,
-        inspect,
-        verify,
+        parse: parse.grouped(max_examples),
+        inspect: inspect.grouped(max_examples),
+        verify: verify.grouped(max_examples),
         not_evaluated,
         contained: Vec::new(),
     }

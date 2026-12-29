@@ -52,10 +52,13 @@ help:
 	@echo "make clean-build    all build output, lints-fire's included; tools stay"
 	@echo "make clean-all      everything, the tools included"
 
+# When this make started, in seconds since 1970, for the time ci-ok took.
+STARTED := $(shell date +%s)
+
 # Keep equal to the needs of the ci-ok job in ci.yml, less test-powerset: locally,
 # the supported builds are enough, and `make test-powerset` runs the rest on demand.
 ci-ok: fmt test lints-fire supply-chain
-	@echo "ci-ok: every required job passed; CI also requires test-powerset"
+	@echo "ci-ok: every required job passed in $$(($$(date +%s) - $(STARTED))) s; CI also requires test-powerset"
 
 fmt:
 	cargo fmt --all --check

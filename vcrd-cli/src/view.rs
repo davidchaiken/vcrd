@@ -15,9 +15,9 @@ use vcrd_core::{
     DateField, DeclaredAlgorithm, DidKeyProblem, Document, DocumentKind, Finding, FindingDetail,
     IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment, KeyRef, KeySecret,
     KeySetChecks, KeySetMemberProblem, KeySetSummary, KeySourceKind, KeyType, LanguageValueProblem,
-    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Origin, Phase,
-    PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation,
-    Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
+    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Occurrences,
+    Origin, Phase, PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report,
+    RevealLocation, Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
 use crate::settings::{Loaded, Source};
@@ -240,7 +240,7 @@ pub struct PhaseView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<BlockedView>,
     /// The kinds of condition this phase found: each code once, in the order first
-    /// found. The top-level `findings` list has each occurrence and its detail.
+    /// found. The top-level `findings` list has each one's detail.
     pub findings: Vec<&'static str>,
 }
 
@@ -670,8 +670,33 @@ fn finding(f: &Finding, size: Option<u64>) -> FindingView {
             Severity::Warning => "warning",
             Severity::Error => "error",
         },
-        detail: omit_absent(detail(&f.detail, size)),
+        detail: omit_absent(match &f.occurrences {
+            None => detail(&f.detail, size),
+            Some(occurrences) => repeated(&detail(&f.detail, size), occurrences, size),
+        }),
     }
+}
+
+/// The detail of a condition that can occur many times: how many times it did, and the
+/// first occurrences, each without the `type` they share (DEVELOPMENT-PLAN.md, milestone
+/// 3, decided 2026-12-26). The same whether there is one occurrence or many.
+fn repeated(first: &Value, occurrences: &Occurrences, size: Option<u64>) -> Value {
+    let examples: Vec<Value> = occurrences
+        .examples
+        .iter()
+        .map(|example| {
+            let mut example = detail(example, size);
+            if let Some(members) = example.as_object_mut() {
+                members.remove("type");
+            }
+            example
+        })
+        .collect();
+    json!({
+        "type": first.get("type"),
+        "total": occurrences.total,
+        "examples": examples,
+    })
 }
 
 /// A detail without the members that have no value: `detail` writes an absent `Option`
@@ -714,9 +739,26 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "limit": limit,
             "found": found,
         }),
-        FindingDetail::TooManyClaims { limit } => {
-            json!({"type": "too_many_claims", "limit": limit})
-        }
+        FindingDetail::TooManyValues {
+            segment,
+            limit,
+            found,
+        } => json!({
+            "type": "too_many_values",
+            "segment": jws_segment(*segment),
+            "limit": limit,
+            "found": found,
+        }),
+        FindingDetail::PathTooLong {
+            segment,
+            limit,
+            found,
+        } => json!({
+            "type": "path_too_long",
+            "segment": jws_segment(*segment),
+            "limit": limit,
+            "found": found,
+        }),
         FindingDetail::TrailingWhitespace { bytes } => {
             json!({"type": "trailing_whitespace", "bytes": bytes})
         }

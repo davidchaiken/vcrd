@@ -14,8 +14,50 @@ pub struct Finding {
     pub phase: Phase,
     pub attribution: Attribution,
     pub severity: Severity,
+    /// The facts; of a condition that can occur many times, the first occurrence's.
     pub detail: FindingDetail,
+    /// How often a condition that can occur many times did ([`REPEATABLE`]), filled when
+    /// the phase's findings are complete; `None` for any other. Boxed, so that a finding
+    /// stays small.
+    pub occurrences: Option<Box<Occurrences>>,
 }
+
+/// The occurrences of one condition: how many, and the first of them, at most
+/// `Limits::max_examples`, so that the result stays small however many there are
+/// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+#[derive(Clone, Debug)]
+pub struct Occurrences {
+    pub total: usize,
+    pub examples: Vec<FindingDetail>,
+}
+
+/// The codes of the conditions that can occur many times: once for each name, item or key
+/// set member that has the problem, however many the input holds. Any other occurs once, or
+/// once for each of a few places, such as the segments of a JWS or the bounds of a validity
+/// period, and has a finding for each.
+pub const REPEATABLE: [&str; 21] = [
+    "inspect.duplicate_name",
+    "inspect.crit_invalid",
+    "inspect.context_entry_invalid",
+    "inspect.type_missing",
+    "inspect.type_not_string",
+    "inspect.credential_subject_invalid",
+    "inspect.credential_subject_empty",
+    "inspect.credential_subject_no_claims",
+    "inspect.url_invalid",
+    "inspect.url_nonconforming",
+    "inspect.id_missing",
+    "inspect.language_value_invalid",
+    "inspect.replicated_claim_mismatch",
+    "verify.key_set_member_ignored",
+    "verify.key_set_private_key",
+    "verify.key_set_kid_repeated",
+    "verify.key_set_weak_key",
+    "verify.key_set_key_repeated",
+    "verify.key_set_kid_not_header_kid",
+    "verify.caller_key_excluded",
+    "verify.caller_key_alg_alias",
+];
 
 impl Finding {
     /// A finding whose code is its detail's.
@@ -31,11 +73,58 @@ impl Finding {
             attribution,
             severity,
             detail,
+            occurrences: None,
         }
     }
 
     pub fn error(phase: Phase, attribution: Attribution, detail: FindingDetail) -> Self {
         Finding::new(phase, attribution, Severity::Error, detail)
+    }
+
+    /// The facts of each occurrence the finding holds: the examples of a condition that
+    /// can occur many times, and `detail` alone for any other.
+    pub fn examples(&self) -> &[FindingDetail] {
+        match &self.occurrences {
+            Some(occurrences) => &occurrences.examples,
+            None => std::slice::from_ref(&self.detail),
+        }
+    }
+
+    /// One finding for each kind of condition that can occur many times, where its first
+    /// occurrence was, with how many there were and at most `max_examples` of them; every
+    /// other finding as it is. Occurrences that differ in attribution or severity are
+    /// different findings.
+    pub(crate) fn grouped(findings: Vec<Finding>, max_examples: usize) -> Vec<Finding> {
+        let mut grouped: Vec<Finding> = Vec::new();
+        for mut finding in findings {
+            if !REPEATABLE.contains(&finding.code) {
+                grouped.push(finding);
+                continue;
+            }
+            let same = grouped.iter_mut().find(|g| {
+                g.code == finding.code
+                    && g.attribution == finding.attribution
+                    && g.severity == finding.severity
+            });
+            match same.and_then(|g| g.occurrences.as_mut()) {
+                Some(occurrences) => {
+                    occurrences.total = occurrences.total.saturating_add(1);
+                    if occurrences.examples.len() < max_examples {
+                        occurrences.examples.push(finding.detail);
+                    }
+                }
+                None => {
+                    finding.occurrences = Some(Box::new(Occurrences {
+                        total: 1,
+                        examples: std::iter::once(finding.detail.clone())
+                            .take(max_examples)
+                            .collect(),
+                    }));
+                    grouped.push(finding);
+                }
+            }
+        }
+        grouped
     }
 }
 
@@ -65,7 +154,8 @@ pub enum Severity {
 /// variant carries a claim value (ARCHITECTURE §7).
 ///
 /// Not `#[non_exhaustive]`: a new variant must break the JSON mapping in `vcrd-cli`,
-/// so that someone decides how it appears (ARCHITECTURE §3).
+/// so that someone decides how it appears (ARCHITECTURE §3). One that an input can have
+/// any number of goes in [`REPEATABLE`] too.
 #[derive(Clone, Debug)]
 pub enum FindingDetail {
     // Parse.
@@ -81,9 +171,22 @@ pub enum FindingDetail {
         limit: usize,
         found: usize,
     },
-    /// More scalar values than the claim-count limit; flattening stopped at the limit.
+    /// The header or the payload has more values than `Limits::max_values`: scalars, and
+    /// empty arrays and objects. The result lists the first of them, up to the limit.
     /// Attributed to caller policy.
-    TooManyClaims { limit: usize },
+    TooManyValues {
+        segment: JwsSegment,
+        limit: usize,
+        found: usize,
+    },
+    /// The path to a value in the header or the payload is longer than
+    /// `Limits::max_path_bytes`. The result leaves out the values at such paths. `found` is
+    /// the longest path's length in bytes. Attributed to caller policy.
+    PathTooLong {
+        segment: JwsSegment,
+        limit: usize,
+        found: usize,
+    },
     /// Whitespace after the last segment, which a compact JWS does not have (RFC 7515
     /// §7.1) but a file often ends with. Ignored, and reported for information.
     TrailingWhitespace { bytes: usize },
@@ -618,7 +721,8 @@ impl FindingDetail {
         match self {
             FindingDetail::InputTooLarge { .. } => "parse.input_too_large",
             FindingDetail::NestingTooDeep { .. } => "parse.nesting_too_deep",
-            FindingDetail::TooManyClaims { .. } => "parse.too_many_claims",
+            FindingDetail::TooManyValues { .. } => "parse.too_many_values",
+            FindingDetail::PathTooLong { .. } => "parse.path_too_long",
             FindingDetail::TrailingWhitespace { .. } => "parse.trailing_whitespace",
             FindingDetail::NoFormatMatched { .. } => "parse.no_format_matched",
             FindingDetail::NotCompactJws { .. } => "parse.not_compact_jws",
@@ -967,4 +1071,69 @@ pub enum DidKeyProblem {
     /// A component precedes the multibase value, as a version would in did:key v0.9's
     /// Create algorithm, whose syntax has none.
     VersionPresent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn missing(severity: Severity, path: &str) -> Finding {
+        let path = path.to_owned();
+        let detail = FindingDetail::TypeMissing { path };
+        Finding::new(Phase::Inspect, Attribution::Input, severity, detail)
+    }
+
+    /// A finding's code and severity, its total, and the paths of its examples.
+    type Shape<'a> = (&'static str, Severity, Option<usize>, Vec<&'a str>);
+
+    fn shape(finding: &Finding) -> Shape<'_> {
+        let paths = finding.examples().iter().filter_map(|detail| match detail {
+            FindingDetail::TypeMissing { path } => Some(path.as_str()),
+            _ => None,
+        });
+        let total = finding.occurrences.as_ref().map(|o| o.total);
+        (finding.code, finding.severity, total, paths.collect())
+    }
+
+    /// A condition that can occur many times is one finding, where it first occurred,
+    /// with its total and the first examples; one of another severity is another finding;
+    /// and a condition that cannot is left as it is, however often it comes.
+    #[test]
+    fn grouping_counts_each_kind_and_keeps_the_first_examples() {
+        use Severity::{Error, Warning};
+        const TYPE: &str = "inspect.type_missing";
+        const KID: &str = "inspect.kid_missing";
+        let kid = || {
+            Finding::error(
+                Phase::Inspect,
+                Attribution::Input,
+                FindingDetail::KidMissing,
+            )
+        };
+        let findings = vec![
+            kid(),
+            missing(Error, "a"),
+            missing(Warning, "b"),
+            missing(Error, "c"),
+            kid(),
+            missing(Error, "d"),
+        ];
+        let grouped = Finding::grouped(findings.clone(), 2);
+        assert_eq!(
+            grouped.iter().map(shape).collect::<Vec<_>>(),
+            [
+                (KID, Error, None, vec![]),
+                (TYPE, Error, Some(3), vec!["a", "c"]),
+                (TYPE, Warning, Some(1), vec!["b"]),
+                (KID, Error, None, vec![]),
+            ]
+        );
+        // With no examples asked for, the count alone; `detail` still says what it is.
+        let grouped = Finding::grouped(findings, 0);
+        assert_eq!(shape(&grouped[1]), (TYPE, Error, Some(3), vec![]));
+        assert!(
+            matches!(&grouped[1].detail, FindingDetail::TypeMissing { path } if path == "a"),
+            "{grouped:?}"
+        );
+    }
 }

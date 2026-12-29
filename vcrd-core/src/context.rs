@@ -38,15 +38,23 @@ impl Clock for SystemClock {
 }
 
 /// Structural limits on untrusted input, each applied before the work it bounds
-/// (REQUIREMENTS §6; ARCHITECTURE §4).
+/// (REQUIREMENTS §6; ARCHITECTURE §4). `max_values`, `max_path_bytes` and `max_examples`
+/// also bound the result, which lists values with their paths and examples of each
+/// problem (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Size of the encoded input, in bytes.
     pub max_bytes: usize,
     /// Nesting depth of each decoded JSON document.
     pub max_depth: usize,
-    /// Number of claim leaves.
-    pub max_claims: usize,
+    /// Number of values in each decoded JSON document, such as a JWS's header or its
+    /// payload: its scalars, and its empty arrays and objects.
+    pub max_values: usize,
+    /// Length of the path to a value, in bytes, as the result writes it.
+    pub max_path_bytes: usize,
+    /// How many examples a finding holds of a problem that can occur many times, beside
+    /// how many times it did.
+    pub max_examples: usize,
     /// Levels of credentials inside credentials.
     pub max_containment_depth: usize,
     /// Credentials inside one credential or presentation.
@@ -65,7 +73,11 @@ impl Default for Limits {
         Limits {
             max_bytes: 256 * 1024,
             max_depth: 32,
-            max_claims: 512,
+            max_values: 512,
+            // About twice the longest realistic path we could write, four names deep with
+            // each a URL (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+            max_path_bytes: 512,
+            max_examples: 10,
             max_containment_depth: 1,
             max_contained: 64,
             // About 80 public RSA-4096 keys (DEVELOPMENT-PLAN.md, milestone 2, decided
