@@ -387,7 +387,8 @@ fn sections(envelope: &Envelope, verbosity: u8) -> Vec<Section> {
     sections
 }
 
-/// The configuration: the file read, then each value a source gave, with its source.
+/// The configuration: the file read, each value a source gave, with its source, and each
+/// variable vcrd ignored, its value masked as a claim's is.
 fn configuration_sections(configuration: &ConfigurationView) -> Vec<Section> {
     let mut sections = Vec::new();
     let mut title = Some("Configuration");
@@ -413,12 +414,39 @@ fn configuration_sections(configuration: &ConfigurationView) -> Vec<Section> {
             .collect();
         sections.push(Section {
             name: "configuration.values".to_owned(),
-            title,
+            title: title.take(),
             body: Body::Table {
                 columns: vec![
                     column("Setting", "setting"),
                     column("Value", "value"),
                     column("Source", "source"),
+                ],
+                rows,
+                named_by_first: true,
+            },
+        });
+    }
+    if !configuration.ignored.is_empty() {
+        let rows = configuration
+            .ignored
+            .iter()
+            .map(|ignored| Row {
+                name: ignored.variable.clone(),
+                cells: vec![
+                    text_cell(ignored.variable.clone()),
+                    text_cell(ignored.visibility),
+                    text_cell(ignored.value.clone().unwrap_or_else(|| MASKED.to_owned())),
+                ],
+            })
+            .collect();
+        sections.push(Section {
+            name: "configuration.ignored".to_owned(),
+            title,
+            body: Body::Table {
+                columns: vec![
+                    column("Ignored variable", "variable"),
+                    column("Visibility", "visibility"),
+                    column("Value", "value"),
                 ],
                 rows,
                 named_by_first: true,

@@ -286,9 +286,9 @@ fn max_examples() {
     check(&setting);
 }
 
-/// A limit's variable has two underscores between `LIMITS` and the key. With one, it names no
-/// setting, and is ignored as any unknown `VCRD_` variable is; `configuration` lists it
-/// under the name it has, beside the dotted key a limit has, so that a reader can tell.
+/// A limit's variable has two underscores between `LIMITS` and the key. With one, it does not
+/// correspond to a setting, and is ignored as any unknown `VCRD_` variable is;
+/// `configuration` lists it among those it ignored, so that a reader can tell.
 #[test]
 fn a_limits_variable_needs_two_underscores() {
     let run = |variable: &str| {
@@ -312,7 +312,56 @@ fn a_limits_variable_needs_two_underscores() {
     let out: Json = serde_json::from_slice(&one.stdout).unwrap();
     let values = out["configuration"]["values"].as_object().unwrap();
     let keys: Vec<&String> = values.keys().collect();
-    assert_eq!(keys, ["format", "limits_max_key_set_bytes"], "{out}");
+    assert_eq!(keys, ["format"], "{out}");
+    assert_eq!(
+        out["configuration"]["ignored"],
+        serde_json::json!([{"variable": "VCRD_LIMITS_MAX_KEY_SET_BYTES", "visibility": "masked"}]),
+        "{out}"
+    );
+}
+
+/// A `VCRD_` variable that does not correspond to a setting may hold anything, another
+/// program's secret included. The result lists it in every format, and shows its value
+/// only at `--unsafe=2`, the level that shows cryptographic secrets, which also adds it to
+/// `reveals` (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-30).
+#[test]
+fn an_unknown_variables_value_is_shown_only_at_unsafe_2() {
+    const VARIABLE: &str = "VCRD_OTHER_TOKEN";
+    const SECRET: &str = "secret-of-another-program-7f3a";
+    for level in ["0", "1", "2"] {
+        for format in ["json", "text", "plain"] {
+            let output = vcrd()
+                .args(inspect_example())
+                .args(["--format", format, "--verbosity", "3"])
+                .arg(format!("--unsafe={level}"))
+                .env(VARIABLE, SECRET)
+                .output()
+                .unwrap();
+            let printed = [output.stdout, output.stderr].concat();
+            let printed = String::from_utf8_lossy(&printed);
+            let case = format!("{format}, --unsafe={level}:\n{printed}");
+            assert_eq!(printed.contains(SECRET), level == "2", "{case}");
+            assert!(printed.contains(VARIABLE), "{case}");
+        }
+    }
+    let out = json(
+        vcrd()
+            .args(inspect_example())
+            .arg("--unsafe=2")
+            .env(VARIABLE, SECRET),
+        0,
+    );
+    assert_eq!(
+        out["configuration"]["ignored"],
+        serde_json::json!([{"variable": VARIABLE, "visibility": "revealed", "value": SECRET}])
+    );
+    let reveal = serde_json::json!({
+        "path": VARIABLE,
+        "location": "configuration.ignored",
+        "visibility": "revealed",
+    });
+    let reveals = out["reveals"].as_array().unwrap();
+    assert!(reveals.contains(&reveal), "{out}");
 }
 
 /// In the file, a limit is under `[limits]`, or written with its dotted key, which TOML
@@ -822,7 +871,8 @@ fn the_sample_file_has_every_key_at_its_default() {
     }
 }
 
-/// A `VCRD_` variable that names no setting is ignored: the environment is shared.
+/// A `VCRD_` variable that does not correspond to a setting is ignored: the environment is
+/// shared.
 #[test]
 fn an_unknown_variable_is_ignored() {
     vcrd()

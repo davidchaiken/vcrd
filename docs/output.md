@@ -87,7 +87,7 @@ Claim values are masked by default (REQUIREMENTS §8). `--unsafe` shows them:
 |---|---|
 | none, or `--unsafe=0` | metadata only |
 | `--unsafe`, `--unsafe=1` or `--unsafe 1` | metadata and claims |
-| `--unsafe=2` or `--unsafe 2` | metadata, claims, and cryptographic secrets, such as the private-key members of a `jwk` the credential carries |
+| `--unsafe=2` or `--unsafe 2` | metadata, claims, and cryptographic secrets, such as the private-key members of a `jwk` the credential carries; also the values of `VCRD_` variables vcrd does not know, which may be another program's secrets ([`configuration`](#configuration)) |
 
 A level is read after `--unsafe` only when it is `0`, `1` or `2`, so `vcrd --unsafe f.jwt`
 means level 1; a file with one of those names is written `./2`.
@@ -141,9 +141,10 @@ and `plain` adds `visibility=…` to each value's line. A secret stays `masked` 
 
 Every revealed value is also listed in `reveals`, as `{path, location, visibility}`, so
 that a script can tell whether anything was revealed without reading every value.
-`location` is the key the path is relative to: `credential.claims`, `format.header`, or
+`location` is the key the path is relative to: `credential.claims`, `format.header`,
 `proofs`, for a caller-supplied symmetric key's `k`, as in
-`[0].key_provenance.keys[0].jwk.k`; `visibility` is `revealed`, as on the value itself.
+`[0].key_provenance.keys[0].jwk.k`, or `configuration.ignored`, for a variable vcrd does
+not know, whose name is the path; `visibility` is `revealed`, as on the value itself.
 
 ## `format.header`
 
@@ -228,11 +229,18 @@ it as a table, and `plain` as lines under `configuration`, at level 3.
 |---|---|---|
 | `file` | when a configuration file was read | its path, as `--config` or `VCRD_CONFIG` gives it, or the default file's |
 | `values` | always | one member for each value given, named by its key in the file, a limit by its dotted key, such as `limits.max_key_set_bytes`; a setting left at its default has none |
+| `ignored` | when a `VCRD_` variable does not correspond to a setting | each such variable, which vcrd ignored, sorted by name |
 
 Each member of `values` has a `value` and a `source`: `flag`, `environment` or `file`,
-whichever decided it. A `VCRD_` variable that names no setting is listed too, by its name
-less `VCRD_`, in lower case: `VCRD_LIMITS_MAX_DEPTH`, with one underscore where a limit's
-variable has two, is listed as `limits_max_depth`, and sets no limit.
+whichever decided it.
+
+Each item of `ignored` has the variable and a `visibility`, as the credential's values do.
+The value may be another program's secret, so `visibility` is `masked` by default. The value
+is shown with `visibility` as `revealed` only at `--unsafe=2`. For example,
+`VCRD_LIMITS_MAX_DEPTH` (with one underscore where a limit's variable has two) does not
+correspond to a limit setting and is listed here: `text` shows a table of the variables, and
+`plain` a line for each, such as
+`configuration.ignored.VCRD_LIMITS_MAX_DEPTH: visibility=masked value=(masked)`.
 
 ```bash
 VCRD_CLOCK_SKEW=60 vcrd verify examples/ed25519.jwt --no-config --format json | jq -c '.configuration'

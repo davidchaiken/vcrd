@@ -1561,10 +1561,10 @@ members, whose time is the proofs', still take 30 ms.
 - *Where a limit is set*: the file and the environment. No flag, as decided 2026-11-18.
 - *Its name*: a `[limits]` table in the file, `max_key_set_bytes = 1048576` under it, and
   `VCRD_LIMITS__MAX_KEY_SET_BYTES` in the environment, with two underscores between the
-  table and the key. With one, the variable names no setting and is ignored, as any unknown
-  one is, so docs/configuration.md and `--help` say so. The `config` crate takes the prefix's
-  separator from the tables' unless it is given, so `VCRD_` is given. Flat keys were the
-  other choice. `max_bytes` becomes `max_input_bytes`.
+  table and the key. With one, the variable does not correspond to a setting and is
+  ignored, as any unknown one is, so docs/configuration.md and `--help` say so. The
+  `config` crate takes the prefix's separator from the tables' unless it is given, so
+  `VCRD_` is given. Flat keys were the other choice. `max_bytes` becomes `max_input_bytes`.
 - *How far*: any whole number, without a warning, since `configuration` shows each limit set
   and its source. `max_depth` above 127 is `config_invalid`: `serde_json` refuses 128 levels
   itself, and vcrd would report valid JSON as invalid. A ceiling for each limit, and a
@@ -1592,6 +1592,12 @@ members, whose time is the proofs', still take 30 ms.
   structure of its own, such as the limits and slice 5's key sets, is a table. Tables for
   the flagged settings were the other choice: each variable would carry the two-underscore
   trap, and grouping them is arbitrary where a setting serves both inspect and verify.
+- *Variables vcrd does not know* (2026-12-30): `configuration` listed every `VCRD_`
+  variable with its value, and a script's own, such as a token, could hold a secret. Now
+  they are listed apart, in `configuration.ignored`, by name, so that a misspelled limit
+  still shows, with the value masked; `--unsafe=2`, which shows cryptographic secrets,
+  shows it, and lists it in `reveals`. Leaving them out entirely, and showing the names
+  alone at every level, were the other choices.
 - *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
   times; (b) the key set's loops, and the memory held; (c) the settings; (d) the tripwire.
   The limits become settable once the code under them is ready.

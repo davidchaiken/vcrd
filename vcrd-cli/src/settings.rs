@@ -49,7 +49,8 @@ const LIMIT_KEYS: [&str; 7] = [
 ];
 
 /// The settings, each from the first source that gives it, else its default. A `VCRD_`
-/// variable that names none is ignored; `load` rejects such a key in the file.
+/// variable that does not correspond to one is ignored; `load` rejects such a key in the
+/// file.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -142,8 +143,12 @@ pub struct Loaded {
     /// Each value a source gave, by key, a limit's by its dotted key, such as
     /// `limits.max_depth`, with its origin as the `config` crate records it: `the
     /// environment`, or the file's path relative to the current directory. A flag's value
-    /// has none.
+    /// has none. Not those of the variables in `ignored`.
     pub given: BTreeMap<String, Value>,
+    /// Each `VCRD_` variable that does not correspond to a setting, by its name as set, with its
+    /// value, which the result shows only at `--unsafe=2`: it may be another program's secret
+    /// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-30).
+    pub ignored: Vec<(String, String)>,
 }
 
 /// The origin the `config` crate gives every value from the environment (its env.rs).
@@ -242,6 +247,7 @@ pub fn load(options: &Options) -> Result<Loaded, ConfigError> {
         .build()?;
     let mut given = BTreeMap::new();
     flatten("", config.collect()?, &mut given);
+    given.retain(|key, _| known(key));
     check_counts(&given)?;
     let settings: Settings = config.try_deserialize()?;
     if settings.verbosity > MAX_VERBOSITY || settings.unsafe_level > MAX_UNSAFE {
@@ -259,7 +265,32 @@ pub fn load(options: &Options) -> Result<Loaded, ConfigError> {
         settings,
         file: file.map(|(path, _)| path),
         given,
+        ignored: ignored_variables(),
     })
+}
+
+/// Whether a key names a setting, or `config`, which `VCRD_CONFIG` gives: the file's keys,
+/// a limit's by its dotted key.
+fn known(key: &str) -> bool {
+    let limit = key.strip_prefix(&format!("{LIMITS}.")).unwrap_or_default();
+    key == "config" || KEYS.contains(&key) || LIMIT_KEYS.contains(&limit)
+}
+
+/// The `VCRD_` variables that do not correspond to a setting, with their values, sorted, as
+/// the `config` crate reads the environment: the prefix in any case, an empty variable
+/// unset, and two underscores for a dot.
+fn ignored_variables() -> Vec<(String, String)> {
+    let variables = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let mut ignored: Vec<(String, String)> = variables
+        .filter(|(name, value)| {
+            let key = name.to_lowercase();
+            let key = key.strip_prefix("vcrd_").map(|key| key.replace("__", "."));
+            !value.is_empty() && key.is_some_and(|key| !known(&key))
+        })
+        .collect();
+    ignored.sort();
+    ignored
 }
 
 /// Every key the file may hold, a limit's by its dotted key, which TOML also reads.

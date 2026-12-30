@@ -20,6 +20,7 @@ use vcrd_core::{
     RevealLocation, Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
+use crate::args::MAX_UNSAFE;
 use crate::settings::{Loaded, Source};
 
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
@@ -53,8 +54,16 @@ impl Envelope {
         self
     }
 
+    /// The configuration, and in `reveals` each value of it shown in cleartext.
     pub fn with_configuration(mut self, loaded: &Loaded) -> Self {
-        self.configuration = Some(configuration(loaded));
+        let configuration = configuration(loaded);
+        let revealed = configuration.ignored.iter().filter(|i| i.value.is_some());
+        self.reveals.extend(revealed.map(|ignored| RevealView {
+            path: ignored.variable.clone(),
+            location: "configuration.ignored",
+            visibility: "revealed",
+        }));
+        self.configuration = Some(configuration);
         self
     }
 }
@@ -93,6 +102,10 @@ pub struct ConfigurationView {
     // BTreeMap sorts by key, so the JSON, text table and plain lines always
     // come out in the same order.
     pub values: BTreeMap<String, ConfiguredView>,
+    /// Each `VCRD_` variable that does not correspond to a setting, which vcrd ignored;
+    /// absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<IgnoredView>,
 }
 
 /// A value, as JSON, and its source: `flag`, `environment` or `file`.
@@ -100,6 +113,18 @@ pub struct ConfigurationView {
 pub struct ConfiguredView {
     pub value: Value,
     pub source: &'static str,
+}
+
+/// A variable vcrd ignored. Its value may be another program's secret, so it is shown
+/// only at `--unsafe=2`, with cryptographic secrets (DEVELOPMENT-PLAN.md, milestone 3,
+/// decided 2026-12-30).
+#[derive(Debug, Serialize)]
+pub struct IgnoredView {
+    pub variable: String,
+    /// `masked`, or `revealed` at `--unsafe=2`.
+    pub visibility: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 fn configuration(loaded: &Loaded) -> ConfigurationView {
@@ -120,9 +145,21 @@ fn configuration(loaded: &Loaded) -> ConfigurationView {
             (key.to_owned(), configured)
         })
         .collect();
+    // The level that shows cryptographic secrets, the highest.
+    let reveal = loaded.settings.unsafe_level >= MAX_UNSAFE;
+    let ignored = loaded
+        .ignored
+        .iter()
+        .map(|(variable, value)| IgnoredView {
+            variable: variable.clone(),
+            visibility: if reveal { "revealed" } else { "masked" },
+            value: reveal.then(|| value.clone()),
+        })
+        .collect();
     ConfigurationView {
         file: loaded.file_read().map(|path| path.display().to_string()),
         values,
+        ignored,
     }
 }
 

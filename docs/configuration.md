@@ -85,7 +85,8 @@ one run only (or you are an AI agent). Its name is `VCRD_LIMITS__` and the key i
 with *two* underscores after `LIMITS`. With one, as in `VCRD_LIMITS_MAX_DEPTH`, vcrd ignores
 the variable without a warning, as it ignores any `VCRD_` variable it does not know.
 If you do use one, check `configuration` in the result at `verbosity=3`: a limit vcrd read
-is listed as `limits.max_depth`, and the misspelled variable as `limits_max_depth`.
+is listed as `limits.max_depth`, and the misspelled variable under `ignored`, as
+`VCRD_LIMITS_MAX_DEPTH`.
 
 ## The configuration file
 
@@ -166,11 +167,13 @@ Two cases to know about:
 Every JSON result has the configuration it ran under, in
 [`configuration`](output.md#configuration): the file read, and each value that was given,
 with its source, a limit by its dotted key, such as `limits.max_depth`. `text` and `plain`
-show the same at `--verbosity 3`. From `--verbosity 2`, vcrd also prints the file on
-standard error, or says where it found none.
+show the same at `--verbosity 3`. From `--verbosity 2`, vcrd also prints the
+configuration file path on standard error, or the path where it didn't find a file.
 
-**Every variable whose name starts with `VCRD_` is shown there with its value**, the ones
-vcrd does not know included. Do not keep a secret in one.
+A `VCRD_` variable vcrd does not know is listed there under `ignored` and its value is
+masked: it may be another program's secret. Only `--unsafe=2`, which unmasks cryptographic
+secrets, shows the value. The value of a variable vcrd does know is always shown, since none
+of vcrd's settings is secret.
 
 `unsafe`, `allow_embedded_key` and `allow_key_override` relax what vcrd otherwise
 protects. When a variable or the file turns one on, a warning says so, on standard error
