@@ -116,10 +116,11 @@ VCRD_UNSAFE=1 vcrd inspect examples/ed25519.jwt --format json 2>/dev/null | jq -
 
 The credential's claims (`credential.claims`), its metadata (`credential.metadata`) and
 the header (`format.header`) are each a list of values, one per JSON scalar, in input
-order. A header or payload with more values than the limit, 512, fails parse, and none of
-its values are listed ([`parse.too_many_values`](findings.md#parse.too_many_values)). One
-with a path over 512 bytes fails parse too, and only the values at paths that long are left
-out ([`parse.path_too_long`](findings.md#parse.path_too_long)):
+order. A header or payload with more values than its limit, 512 by default, fails parse,
+and none of its values are listed
+([`parse.too_many_values`](findings.md#parse.too_many_values)). One with a path over its
+limit, 512 bytes by default, fails parse too, and only the values at paths that long are
+left out ([`parse.path_too_long`](findings.md#parse.path_too_long)):
 
 | Key | Present | Value |
 |---|---|---|
@@ -226,10 +227,12 @@ it as a table, and `plain` as lines under `configuration`, at level 3.
 | Key | Present | Value |
 |---|---|---|
 | `file` | when a configuration file was read | its path, as `--config` or `VCRD_CONFIG` gives it, or the default file's |
-| `values` | always | one member for each value given, named by its key in the file; a setting left at its default has none |
+| `values` | always | one member for each value given, named by its key in the file, a limit by its dotted key, such as `limits.max_key_set_bytes`; a setting left at its default has none |
 
 Each member of `values` has a `value` and a `source`: `flag`, `environment` or `file`,
-whichever decided it. A `VCRD_` variable that names no setting is listed too.
+whichever decided it. A `VCRD_` variable that names no setting is listed too, by its name
+less `VCRD_`, in lower case: `VCRD_LIMITS_MAX_DEPTH`, with one underscore where a limit's
+variable has two, is listed as `limits_max_depth`, and sets no limit.
 
 ```bash
 VCRD_CLOCK_SKEW=60 vcrd verify examples/ed25519.jwt --no-config --format json | jq -c '.configuration'
@@ -789,7 +792,7 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `no_input` | No file was named and standard input is a terminal. |
 | `input_unreadable` | The credential's file, or standard input, cannot be read. |
 | `key_set_unreadable` | The file `--key-set` names cannot be read. |
-| `key_set_too_large` | The key set is over its size limit, 64 KiB, checked before it is parsed. No flag changes the limit before milestone 3's configuration file. |
+| `key_set_too_large` | The key set is over its size limit, 64 KiB by default, checked before it is parsed. `max_key_set_bytes`, in the configuration file's `[limits]` table, raises it ([configuration.md](configuration.md#limits)). |
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
 | `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions; with more than 10, it says how many there are and lists the first 10. `--key-set-checks lenient` reports them as warnings instead. |

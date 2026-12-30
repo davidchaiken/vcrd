@@ -118,7 +118,7 @@ mod helpers {
     fn jws(header: &str, payload: &str) -> Vec<u8> {
         let [header, payload] = [header, payload].map(|json| URL_SAFE_NO_PAD.encode(json));
         let credential = format!("{header}.{payload}.AAAA").into_bytes();
-        let limit = Limits::default().max_bytes;
+        let limit = Limits::default().max_input_bytes;
         assert!(credential.len() <= limit, "refused for its size alone");
         credential
     }

@@ -44,8 +44,9 @@ impl Clock for SystemClock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Size of the encoded input, in bytes.
-    pub max_bytes: usize,
-    /// Nesting depth of each decoded JSON document.
+    pub max_input_bytes: usize,
+    /// Nesting depth of each decoded JSON document. Above [`Limits::DEEPEST_PARSED`] it
+    /// bounds nothing: the parser refuses deeper JSON itself, as invalid.
     pub max_depth: usize,
     /// Number of values in each decoded JSON document, such as a JWS's header or its
     /// payload: its scalars, and its empty arrays and objects.
@@ -71,7 +72,7 @@ impl Default for Limits {
     /// corpus (ARCHITECTURE §10 [T6]).
     fn default() -> Self {
         Limits {
-            max_bytes: 256 * 1024,
+            max_input_bytes: 256 * 1024,
             max_depth: 32,
             max_values: 512,
             // About twice the longest realistic path we could write, four names deep with
@@ -87,6 +88,13 @@ impl Default for Limits {
             max_rsa_modulus_bits: 4096,
         }
     }
+}
+
+impl Limits {
+    /// The deepest nesting `max_depth` can usefully allow: `serde_json` refuses 128 levels
+    /// itself, so a higher limit would have vcrd call valid JSON invalid instead of saying
+    /// that a limit was reached (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+    pub const DEEPEST_PARSED: usize = 127;
 }
 
 /// The caller's opt-ins to ARCHITECTURE §8's rules of keys and proofs. Neither is on by

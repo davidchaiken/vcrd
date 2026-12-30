@@ -25,8 +25,9 @@ Each entry gives:
 - **Detail**: the members of `detail` besides `type`, which repeats the condition. Some
   conditions can occur many times, once for each name, item or key set member that has the
   problem. Such a condition has one finding, however many there are: `detail` has `total`,
-  how many, and `examples`, the first of them, at most 10. Its entry says **Detail of each
-  example** instead, and lists the members each example has.
+  how many, and `examples`, the first of them, at most 10 by default (`max_examples`,
+  [configuration.md], "Limits"). Its entry says **Detail of each example** instead, and
+  lists the members each example has.
 - **Standard**: the text the condition comes from, or "none" for a rule of vcrd's own.
 - **Remedy**: what the reader can do about it.
 
@@ -45,51 +46,53 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 ### <a id="parse.input_too_large"></a>`parse.input_too_large`
 
-- **Meaning.** The input is larger than the size limit, 256 KiB. vcrd checks this before
-  anything else, and reads at most one byte past the limit.
+- **Meaning.** The input is larger than the size limit, 256 KiB by default. vcrd checks
+  this before anything else, and reads at most one byte past the limit.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `limit`: the limit, in bytes. `read`: how many bytes vcrd read. `size`: the
   file's size, absent when the input is not a file.
 - **Standard.** None: a structural limit ([REQUIREMENTS] §6, [ARCHITECTURE] §4).
-- **Remedy.** Check that the input is the credential alone. The limit cannot yet be set
-  from the command line ([DEVELOPMENT-PLAN.md], milestone 3).
+- **Remedy.** Check that the input is the credential alone. To accept larger inputs, raise
+  `max_input_bytes` in the configuration file's `[limits]` table ([configuration.md],
+  "Limits").
 
 ### <a id="parse.nesting_too_deep"></a>`parse.nesting_too_deep`
 
-- **Meaning.** A JSON document nests deeper than the depth limit, 32 levels. A scan finds
-  this before any JSON is parsed.
+- **Meaning.** A JSON document nests deeper than the depth limit, 32 levels by default. A
+  scan finds this before any JSON is parsed.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `segment`: `header`, `payload` or `signature`, absent when the input as a
   whole is the JSON document. `limit`: the limit. `found`: the depth the scan reached.
 - **Standard.** None: a structural limit ([ARCHITECTURE] §4).
-- **Remedy.** As for `parse.input_too_large`.
+- **Remedy.** As for `parse.input_too_large`, with `max_depth`, at most 127, the deepest
+  JSON vcrd's parser reads.
 
 ### <a id="parse.too_many_values"></a>`parse.too_many_values`
 
-- **Meaning.** The header or the payload has more values than the limit, 512 in each. Every
-  scalar is a value, and so is every empty array and empty object. A scan counts them before
-  any JSON is parsed, so the result has none of that segment's values, and does not say
-  whether the segment is valid JSON.
+- **Meaning.** The header or the payload has more values than the limit, 512 in each by
+  default. Every scalar is a value, and so is every empty array and empty object. A scan
+  counts them before any JSON is parsed, so the result has none of that segment's values,
+  and does not say whether the segment is valid JSON.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `segment`: `header` or `payload`. `limit`: the limit. `found`: how many values
   the scan counted.
 - **Standard.** None: a structural limit ([ARCHITECTURE] §4). Parsed, a credential of many
   small values takes many times its size in memory.
-- **Remedy.** As for `parse.input_too_large`.
+- **Remedy.** As for `parse.input_too_large`, with `max_values`.
 
 ### <a id="parse.path_too_long"></a>`parse.path_too_long`
 
 - **Meaning.** The path to a value in the header or the payload is longer than the limit,
-  512 bytes as vcrd writes it, such as `credentialSubject.degree.name`. A path that long
-  has a very long member name in it, or many names. The result leaves out every value at a
-  path over the limit, and lists the others.
+  512 bytes by default, as vcrd writes it, such as `credentialSubject.degree.name`. A path
+  that long has a very long member name in it, or many names. The result leaves out every
+  value at a path over the limit, and lists the others.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `segment`: `header` or `payload`. `limit`: the limit, in bytes. `found`: the
   longest path's length.
 - **Standard.** None: a structural limit ([ARCHITECTURE] §4). vcrd writes a path beside
   each value it lists, so without the limit a small credential could make a result many
   times its size.
-- **Remedy.** As for `parse.input_too_large`.
+- **Remedy.** As for `parse.input_too_large`, with `max_path_bytes`.
 
 ### <a id="parse.trailing_whitespace"></a>`parse.trailing_whitespace`
 
@@ -1019,9 +1022,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Standard.** None: a limit of vcrd's own, the caller's to raise ([ARCHITECTURE] §10
   [Q4]; the decision of 2026-12-01, [DEVELOPMENT-PLAN.md], milestone 2). [RFC 7518] §3.3
   sets a minimum and no maximum.
-- **Remedy.** A caller that expects keys this long can raise
-  `Limits::max_rsa_modulus_bits`; no flag changes it before milestone 3's configuration
-  file.
+- **Remedy.** A caller that expects keys this long can raise `max_rsa_modulus_bits` in the
+  configuration file's `[limits]` table ([configuration.md], "Limits").
 
 ### <a id="verify.key_too_short"></a>`verify.key_too_short`
 
@@ -1515,6 +1517,7 @@ give the names alone. Each entry gives:
 | <a id="not_evaluated.reason.phase_not_reached"></a>`phase_not_reached` | the check belongs to a phase that did not run | not yet: when parse fails, the later phases' checks are left out, and `phases` says which phases did not run |
 
 [ARCHITECTURE]: ../ARCHITECTURE.md
+[configuration.md]: configuration.md
 [DEVELOPMENT-PLAN.md]: ../DEVELOPMENT-PLAN.md
 [did:key]: https://w3c-ccg.github.io/did-key-spec/
 [JSON-LD 1.1]: https://www.w3.org/TR/2020/REC-json-ld11-20200716/

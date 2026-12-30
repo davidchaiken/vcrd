@@ -104,7 +104,7 @@ fn leading_whitespace_is_not_a_jws() {
 fn input_over_the_size_limit() {
     let bytes = example();
     let limits = Limits {
-        max_bytes: bytes.len() - 1,
+        max_input_bytes: bytes.len() - 1,
         ..Limits::default()
     };
     let report = at(limits, &bytes);
@@ -123,7 +123,7 @@ fn input_over_the_size_limit() {
     assert_eq!(report.input.format, None, "not detected");
     // One byte under the limit is accepted.
     let limits = Limits {
-        max_bytes: bytes.len(),
+        max_input_bytes: bytes.len(),
         ..Limits::default()
     };
     assert!(matches!(

@@ -37,7 +37,7 @@ fn null_is_only_a_credentials_own() {
     for args in caller_errors {
         runs.push((args.iter().map(|&a| a.to_owned()).collect(), Vec::new()));
     }
-    let oversized = vec![b'A'; 2 * Limits::default().max_bytes];
+    let oversized = vec![b'A'; 2 * Limits::default().max_input_bytes];
     runs.push((vec!["verify".to_owned()], oversized));
     runs.push((
         ["verify", "--unsafe=2"].map(str::to_owned).to_vec(),

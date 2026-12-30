@@ -425,6 +425,16 @@ mod tests {
         );
     }
 
+    /// `Limits::DEEPEST_PARSED` is the parser's own limit: JSON that deep parses, and one
+    /// level more does not.
+    #[test]
+    fn the_parser_reads_json_as_deep_as_deepest_parsed_and_no_deeper() {
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let deepest = crate::Limits::DEEPEST_PARSED;
+        assert!(Json::parse(nested(deepest).as_bytes()).is_ok());
+        assert!(Json::parse(nested(deepest + 1).as_bytes()).is_err());
+    }
+
     #[test]
     fn rejects_trailing_characters() {
         assert!(Json::parse(br#"{"a": 1} x"#).is_err());

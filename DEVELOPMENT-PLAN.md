@@ -1404,7 +1404,8 @@ members, whose time is the proofs', still take 30 ms.
   coverage, [T5]; (3) the configuration file and the environment, with stderr
   diagnostics; (4) limits in the file, the key set's quadratic loops, the performance
   tripwire and a `criterion` baseline *(revised 2026-12-26: the size of the output
-  added, `criterion` put off)*; (5) key sets the file names, [Q8]; (6) per-path
+  added, `criterion` put off)*; (5) key sets the file names, [Q8], and a flag that prints
+  the settings *(added 2026-12-29)*; (6) per-path
   designations, with a provisional hash; (7) [Q7], a VCDM 2.0 §7.1 result for
   credentials; (8) `vcrd formats`, `vcrd suites`, man pages and completions; (9) the
   corpus and the limits' defaults, [T6]; (10) fuzzing and property tests, [T2]; (11)
@@ -1567,7 +1568,10 @@ members, whose time is the proofs', still take 30 ms.
 - *How far*: any whole number, without a warning, since `configuration` shows each limit set
   and its source. `max_depth` above 127 is `config_invalid`: `serde_json` refuses 128 levels
   itself, and vcrd would report valid JSON as invalid. A ceiling for each limit, and a
-  warning above the default, were the other choices.
+  warning above the default, were the other choices. Only a whole number (2026-12-29): the
+  `config` crate rounds a float, so that −3.14 became a limit of 0, and makes a boolean,
+  `yes` or `on` 1, for `verbosity`, `clock_skew` and `unsafe` too, so vcrd refuses each as
+  `config_invalid`.
 - *Not settable yet*: `max_containment_depth` and `max_contained`, which no code reads until
   milestone 4.
 - *Tracking performance.* The tripwire is in the normal suite. `make test-timing` gains the
@@ -1577,6 +1581,12 @@ members, whose time is the proofs', still take 30 ms.
   added: ci-ok takes one to two minutes. Some runs in December took about six with little to
   build, for a reason not known, so the scripts print each step's time, and ci-ok's time is
   noted after each round.
+- *A file of every setting* (2026-12-29): docs/configuration.md gives one, each key at its
+  default and commented out, so that a copy changes nothing until a line is uncommented,
+  and keeps no default a later version changes. A test holds it to vcrd's keys and the
+  guide's defaults. A flag that prints such a file, which would always match the version
+  installed, waits for slice 5: first decide whether it prints the defaults or the
+  settings in effect after the file, the environment and the flags.
 - *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
   times; (b) the key set's loops, and the memory held; (c) the settings; (d) the tripwire.
   The limits become settable once the code under them is ready.

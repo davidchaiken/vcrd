@@ -8,17 +8,20 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::ValueEnum;
-use config::{Config, ConfigError, Environment, File, FileFormat, Map, Source as _, Value};
+use config::{
+    Config, ConfigError, Environment, File, FileFormat, Map, Source as _, Value, ValueKind,
+};
 use serde::Deserialize;
+use vcrd_core::Limits;
 
 use crate::args::{
     DEFAULT_VERBOSITY, KeySetChecks, MAX_UNSAFE, MAX_VERBOSITY, Options, OutputFormat,
 };
 
-/// The keys the file may hold: each field of `Settings`, by its name there. Any other is
-/// an error, as an unknown flag is, so that a misspelled `algorithms` does not leave the
-/// algorithms unrestricted. tests/settings.rs sets each of these from a file, so one
-/// missing here fails there.
+/// The keys the file may hold at its top level: each field of `Settings` but `limits`, by
+/// its name there. Any other is an error, as an unknown flag is, so that a misspelled
+/// `algorithms` does not leave the algorithms unrestricted. tests/settings.rs sets each of
+/// these from a file, so one missing here fails there.
 const KEYS: [&str; 8] = [
     "algorithms",
     "allow_embedded_key",
@@ -28,6 +31,21 @@ const KEYS: [&str; 8] = [
     "key_set_checks",
     "unsafe",
     "verbosity",
+];
+
+/// The table that holds the limits, in the file and in a variable's name.
+const LIMITS: &str = "limits";
+
+/// The keys the file's `[limits]` table may hold: each field of `LimitSettings`. As for
+/// `KEYS`, tests/settings.rs sets each from a file.
+const LIMIT_KEYS: [&str; 7] = [
+    "max_depth",
+    "max_examples",
+    "max_input_bytes",
+    "max_key_set_bytes",
+    "max_path_bytes",
+    "max_rsa_modulus_bits",
+    "max_values",
 ];
 
 /// The settings, each from the first source that gives it, else its default. A `VCRD_`
@@ -45,6 +63,7 @@ pub struct Settings {
     pub key_set_checks: KeySetChecks,
     /// The names as given; none, or `all` alone, for every algorithm vcrd supports.
     pub algorithms: Option<Vec<String>>,
+    pub limits: LimitSettings,
 }
 
 impl Default for Settings {
@@ -58,6 +77,57 @@ impl Default for Settings {
             allow_key_override: false,
             key_set_checks: KeySetChecks::default(),
             algorithms: None,
+            limits: LimitSettings::default(),
+        }
+    }
+}
+
+/// The limits the file's `[limits]` table, or a `VCRD_LIMITS__` variable, may set, by
+/// core's names, with no flag (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+/// `max_containment_depth` and `max_contained` are not among them: no code reads them
+/// until milestone 4, and accepting them would mislead.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct LimitSettings {
+    pub max_input_bytes: usize,
+    pub max_depth: usize,
+    pub max_values: usize,
+    pub max_path_bytes: usize,
+    pub max_examples: usize,
+    pub max_key_set_bytes: usize,
+    pub max_rsa_modulus_bits: usize,
+}
+
+/// The settings that count, besides the limits, which all do: each takes a whole number.
+const COUNTS: [&str; 3] = ["clock_skew", "unsafe", "verbosity"];
+
+impl Default for LimitSettings {
+    fn default() -> Self {
+        let limits = Limits::default();
+        LimitSettings {
+            max_input_bytes: limits.max_input_bytes,
+            max_depth: limits.max_depth,
+            max_values: limits.max_values,
+            max_path_bytes: limits.max_path_bytes,
+            max_examples: limits.max_examples,
+            max_key_set_bytes: limits.max_key_set_bytes,
+            max_rsa_modulus_bits: limits.max_rsa_modulus_bits,
+        }
+    }
+}
+
+impl LimitSettings {
+    /// Core's limits: these, and core's defaults for the others.
+    pub fn limits(&self) -> Limits {
+        Limits {
+            max_input_bytes: self.max_input_bytes,
+            max_depth: self.max_depth,
+            max_values: self.max_values,
+            max_path_bytes: self.max_path_bytes,
+            max_examples: self.max_examples,
+            max_key_set_bytes: self.max_key_set_bytes,
+            max_rsa_modulus_bits: self.max_rsa_modulus_bits,
+            ..Limits::default()
         }
     }
 }
@@ -69,9 +139,10 @@ pub struct Loaded {
     /// The configuration file looked for, if any: `--config`'s or `VCRD_CONFIG`'s as
     /// given, or the default location.
     pub file: Option<PathBuf>,
-    /// Each value a source gave, by key, with its origin as the `config` crate records it:
-    /// `the environment`, or the file's path relative to the current directory. A flag's
-    /// value has none.
+    /// Each value a source gave, by key, a limit's by its dotted key, such as
+    /// `limits.max_depth`, with its origin as the `config` crate records it: `the
+    /// environment`, or the file's path relative to the current directory. A flag's value
+    /// has none.
     pub given: BTreeMap<String, Value>,
 }
 
@@ -138,26 +209,17 @@ pub fn load(options: &Options) -> Result<Loaded, ConfigError> {
             .required(required);
         // Before the merge, in which a variable or a flag would replace a key's value
         // and hide that the file gave it.
-        let given = source.collect()?;
-        let mut unknown: Vec<String> = given
-            .keys()
-            .filter(|key| !KEYS.contains(&key.as_str()))
-            .map(|key| format!("`{key}`"))
-            .collect();
-        if !unknown.is_empty() {
-            unknown.sort();
-            return Err(ConfigError::Message(format!(
-                "unknown key {} in {}; the keys are {}",
-                unknown.join(", "),
-                path.display(),
-                KEYS.join(", ")
-            )));
-        }
+        check_keys(&source.collect()?, path)?;
         builder = builder.add_source(source);
     }
     let config = builder
         .add_source(
+            // `VCRD_LIMITS__MAX_DEPTH` is `limits.max_depth`. The prefix's separator is
+            // given, as one underscore: the crate takes the tables' otherwise, and the other
+            // variables would need two.
             Environment::with_prefix("VCRD")
+                .prefix_separator("_")
+                .separator("__")
                 .ignore_empty(true)
                 .try_parsing(true)
                 .list_separator(",")
@@ -178,18 +240,113 @@ pub fn load(options: &Options) -> Result<Loaded, ConfigError> {
         .set_override_option("key_set_checks", options.key_set_checks.map(name))?
         .set_override_option("algorithms", options.algorithms.clone())?
         .build()?;
-    let given: Map<String, Value> = config.collect()?;
+    let mut given = BTreeMap::new();
+    flatten("", config.collect()?, &mut given);
+    check_counts(&given)?;
     let settings: Settings = config.try_deserialize()?;
     if settings.verbosity > MAX_VERBOSITY || settings.unsafe_level > MAX_UNSAFE {
         return Err(ConfigError::Message(format!(
             "verbosity must be 0 to {MAX_VERBOSITY}, and unsafe 0 to {MAX_UNSAFE}"
         )));
     }
+    if settings.limits.max_depth > Limits::DEEPEST_PARSED {
+        return Err(ConfigError::Message(format!(
+            "{LIMITS}.max_depth must be at most {}, the deepest JSON vcrd's parser reads",
+            Limits::DEEPEST_PARSED
+        )));
+    }
     Ok(Loaded {
         settings,
         file: file.map(|(path, _)| path),
-        given: given.into_iter().collect(),
+        given,
     })
+}
+
+/// Every key the file may hold, a limit's by its dotted key, which TOML also reads.
+fn all_keys() -> Vec<String> {
+    let limits = LIMIT_KEYS.iter().map(|key| format!("{LIMITS}.{key}"));
+    let mut keys: Vec<String> = KEYS
+        .iter()
+        .map(|&key| key.to_owned())
+        .chain(limits)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Refuses a key the file holds that is no setting, and a `limits` that is not a table.
+fn check_keys(given: &Map<String, Value>, path: &std::path::Path) -> Result<(), ConfigError> {
+    let mut unknown = Vec::new();
+    for (key, value) in given {
+        match &value.kind {
+            ValueKind::Table(limits) if key == LIMITS => unknown.extend(
+                limits
+                    .keys()
+                    .filter(|key| !LIMIT_KEYS.contains(&key.as_str()))
+                    .map(|key| format!("`{LIMITS}.{key}`")),
+            ),
+            _ if key == LIMITS => {
+                return Err(ConfigError::Message(format!(
+                    "`{LIMITS}` in {} is not a table: write the limits under [{LIMITS}]",
+                    path.display()
+                )));
+            }
+            _ if !KEYS.contains(&key.as_str()) => unknown.push(format!("`{key}`")),
+            _ => {}
+        }
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort();
+    Err(ConfigError::Message(format!(
+        "unknown key {} in {}; the keys are {}",
+        unknown.join(", "),
+        path.display(),
+        all_keys().join(", ")
+    )))
+}
+
+/// Refuses a setting that counts given anything but a whole number. The `config` crate would
+/// turn one into a number: it rounds a float, so that −3.14 becomes 0, makes a boolean, or
+/// `yes` or `on`, 1, and parses a string. A variable's digits are an integer already, since
+/// the crate parses them first. One out of the setting's range the crate refuses itself.
+fn check_counts(given: &BTreeMap<String, Value>) -> Result<(), ConfigError> {
+    for (key, value) in given {
+        let limit = key.strip_prefix(&format!("{LIMITS}.")).unwrap_or_default();
+        let counts = COUNTS.contains(&key.as_str()) || LIMIT_KEYS.contains(&limit);
+        let whole = match value.kind {
+            ValueKind::I64(n) => n >= 0,
+            ValueKind::I128(n) => n >= 0,
+            ValueKind::U64(_) | ValueKind::U128(_) => true,
+            _ => false,
+        };
+        if counts && !whole {
+            let origin = value.origin().unwrap_or("the command line");
+            return Err(ConfigError::Message(format!(
+                "`{key}` in {origin} must be a whole number, not {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Each value of `values` under `prefix`, a table's by dotted key, so that a limit is one
+/// value with its own source.
+fn flatten(prefix: &str, values: Map<String, Value>, flat: &mut BTreeMap<String, Value>) {
+    for (key, value) in values {
+        let key = if prefix.is_empty() {
+            key
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value.kind {
+            ValueKind::Table(table) => flatten(&key, table, flat),
+            _ => {
+                flat.insert(key, value);
+            }
+        }
+    }
 }
 
 /// An opt-in and its `--no-` flag, as the command line gives them. clap keeps only the

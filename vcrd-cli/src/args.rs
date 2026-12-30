@@ -32,6 +32,11 @@ pub const ALL_ALGORITHMS: &str = "all";
 /// name in snake case, else from its default. The file is `--config`'s, else
 /// `VCRD_CONFIG`'s, else `$XDG_CONFIG_HOME/vcrd/config.toml` or
 /// `$HOME/.config/vcrd/config.toml`. `--now` and `--key-set` are flags only.
+///
+/// Limits on the input, such as `max_input_bytes`, have no flag: set them in the
+/// configuration file's `[limits]` table (docs/configuration.md). A variable can set one,
+/// `VCRD_LIMITS__` and the key in upper case, with two underscores after `LIMITS`; with one,
+/// it names no setting, and is ignored without a word.
 //
 // The options are global (REQUIREMENTS §8), so clap takes them before the subcommand as
 // after it. Its own usage line would put the file before the subcommand, an order

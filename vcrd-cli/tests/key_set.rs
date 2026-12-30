@@ -167,9 +167,8 @@ fn a_key_set_with_problems_is_rejected_unless_lenient() {
     }
 }
 
-/// The key set's size is capped before it is parsed (ARCHITECTURE §4); the CLI has no
-/// flag to raise the cap until milestone 3's configuration file. The oversize file is
-/// generated here rather than committed.
+/// The key set's size is capped before it is parsed (ARCHITECTURE §4); tests/settings.rs
+/// raises and lowers the cap. The oversize file is generated here rather than committed.
 #[test]
 fn a_key_set_over_the_size_limit_is_a_caller_error() {
     let limit = Limits::default().max_key_set_bytes;

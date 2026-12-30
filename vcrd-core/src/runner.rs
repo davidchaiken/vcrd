@@ -22,7 +22,7 @@ use crate::report::{
 
 pub(crate) fn run(bytes: &[u8], ctx: &Context, registry: &Registry, last: Phase) -> Report {
     // The size limit comes before anything else, detection included (ARCHITECTURE §4).
-    let limit = ctx.limits().max_bytes;
+    let limit = ctx.limits().max_input_bytes;
     let too_large = bytes.len() > limit;
     let format = if too_large {
         None

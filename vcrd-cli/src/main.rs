@@ -120,9 +120,9 @@ fn main() -> ExitCode {
             }
         },
     };
-    // No flag changes a limit until milestone 3's configuration file
-    // (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-18).
-    let limits = Limits::default();
+    // From the file or the environment, with no flag (DEVELOPMENT-PLAN.md, milestone 3,
+    // decided 2026-12-26).
+    let limits = settings.limits.limits();
     // Read by verify alone, as inspect ignores the other key options (DEVELOPMENT-PLAN.md,
     // milestone 2, decided 2026-11-24).
     let key_set_path = cli
@@ -161,7 +161,7 @@ fn main() -> ExitCode {
     }
     let ctx = builder.build();
 
-    let input = match read_input(file, ctx.limits().max_bytes) {
+    let input = match read_input(file, ctx.limits().max_input_bytes) {
         Ok(input) => input,
         Err((code, message)) => {
             eprintln_unless_quiet(verbosity, &message);

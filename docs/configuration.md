@@ -9,10 +9,13 @@ precedence order is:
 3. the configuration file
 4. the built-in default
 
+The limits on the input have no flag, and are best set in the file: see "Limits".
+
 ## The settings
 
 **Note:** `the_configuration_guide_agrees_with_vcrd`, in vcrd-cli/tests/settings.rs, reads
-this table and the example file below.
+this table and the example files below; `the_sample_file_has_every_key_at_its_default`
+reads its Default column.
 
 | Flag | Variable | Key in the file | Value | Default |
 |---|---|---|---|---|
@@ -38,6 +41,46 @@ this table and the example file below.
   validity period at that time; and, for now, `--key-set`. The configuration file is
   planned to support key sets by path (DEVELOPMENT-PLAN.md, milestone 3, slice 5).
 
+## Limits
+
+vcrd refuses an input over one of its limits before it does the work the limit bounds, and
+the finding names the limit ([findings.md](findings.md), `parse.input_too_large` and the
+entries after it). The defaults suit ordinary credentials and key sets. They are
+provisional, until they are measured on real credentials (DEVELOPMENT-PLAN.md, milestone 3).
+
+**Set limits in the configuration file**, in its `[limits]` table, where a misspelled key
+is an error:
+
+```toml
+[limits]
+max_input_bytes = 1048576
+max_key_set_bytes = 1048576
+```
+
+**Note:** `the_configuration_guide_agrees_with_vcrd`, in vcrd-cli/tests/settings.rs, reads
+this table and the example above; `the_sample_file_has_every_key_at_its_default` reads its
+Default column.
+
+| Key in `[limits]` | Variable | What it limits | Default |
+|---|---|---|---|
+| `max_input_bytes` | `VCRD_LIMITS__MAX_INPUT_BYTES` | the credential's size, in bytes | 262144 (256 KiB) |
+| `max_depth` | `VCRD_LIMITS__MAX_DEPTH` | how deep arrays and objects nest, in each JSON document; at most 127, the deepest vcrd's parser reads | 32 |
+| `max_values` | `VCRD_LIMITS__MAX_VALUES` | the values of the header, and of the payload, each: scalars, and empty arrays and objects | 512 |
+| `max_path_bytes` | `VCRD_LIMITS__MAX_PATH_BYTES` | the path to a value, as the result writes it, in bytes | 512 |
+| `max_examples` | `VCRD_LIMITS__MAX_EXAMPLES` | the examples a finding lists of a problem that occurs many times, beside how many there were | 10 |
+| `max_key_set_bytes` | `VCRD_LIMITS__MAX_KEY_SET_BYTES` | the key set's size, in bytes | 65536 (64 KiB) |
+| `max_rsa_modulus_bits` | `VCRD_LIMITS__MAX_RSA_MODULUS_BITS` | an RSA key's modulus, in bits | 4096 |
+
+Any whole number is taken, higher or lower than the default, with no warning: the result's
+`configuration` shows each limit that was set, and where ("Seeing what was used").
+
+**Avoid setting a limit with a shell environment variable**, unless it must change for
+one run only (or you are an AI agent). Its name is `VCRD_LIMITS__` and the key in upper case,
+with *two* underscores after `LIMITS`. With one, as in `VCRD_LIMITS_MAX_DEPTH`, vcrd ignores
+the variable without a warning, as it ignores any `VCRD_` variable it does not know.
+If you do use one, check `configuration` in the result at `verbosity=3`: a limit vcrd read
+is listed as `limits.max_depth`, and the misspelled variable as `limits_max_depth`.
+
 ## The configuration file
 
 The file is TOML. vcrd reads one:
@@ -59,18 +102,50 @@ clock_skew = 60
 algorithms = ["Ed25519", "EdDSA"]
 ```
 
+### Every setting, at its default
+
+A file to start from: every key vcrd reads, each at its default, and commented out, so
+that the file as it stands changes nothing. Uncomment only the lines you change. A line
+uncommented at its default keeps that value when a later version of vcrd changes the
+default, and the limits' defaults are provisional ("Limits").
+
+**Note:** `the_sample_file_has_every_key_at_its_default`, in vcrd-cli/tests/settings.rs,
+reads this file and the tables above.
+
+```toml
+# format = "text"
+# verbosity = 1
+# clock_skew = 0
+# unsafe = 0
+# allow_embedded_key = false
+# allow_key_override = false
+# key_set_checks = "strict"
+# algorithms = ["all"]
+
+[limits]
+# max_input_bytes = 262144
+# max_depth = 32
+# max_values = 512
+# max_path_bytes = 512
+# max_examples = 10
+# max_key_set_bytes = 65536
+# max_rsa_modulus_bits = 4096
+```
+
 ## Errors
 
 A setting vcrd cannot use is a caller error: exit code 1, with `config_invalid` as the
 error's code ([output.md](output.md), "Examples"). This covers a file that cannot be read
-or is not TOML, and a value the setting does not take.
+or is not TOML, and a value the setting does not take. A setting that counts, `verbosity`,
+`clock_skew`, `unsafe` and each limit, takes a whole number and nothing else: `2.6`,
+`-3.14`, `true`, `yes` and, in the file, `"64"` are errors, not rounded or read as 1.
 
 An unknown key in the file is such an error too, as an unknown flag is. Ignoring a
 misspelled `algorithms`, say, would leave every algorithm accepted.
 
 An unknown variable whose name starts with `VCRD_` is ignored, since a script may have
 variables of its own. Check the spelling of the ones you mean for vcrd: a misspelled one
-has no effect.
+has no effect. A limit's variable is the easiest to misspell ("Limits").
 
 Two cases to know about:
 
@@ -84,8 +159,9 @@ Two cases to know about:
 
 Every JSON result has the configuration it ran under, in
 [`configuration`](output.md#configuration): the file read, and each value that was given,
-with its source. `text` and `plain` show the same at `--verbosity 3`. From `--verbosity 2`,
-vcrd also prints the file on standard error, or says where it found none.
+with its source, a limit by its dotted key, such as `limits.max_depth`. `text` and `plain`
+show the same at `--verbosity 3`. From `--verbosity 2`, vcrd also prints the file on
+standard error, or says where it found none.
 
 **Every variable whose name starts with `VCRD_` is shown there with its value**, the ones
 vcrd does not know included. Do not keep a secret in one.
