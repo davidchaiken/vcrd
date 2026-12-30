@@ -1587,6 +1587,11 @@ members, whose time is the proofs', still take 30 ms.
   guide's defaults. A flag that prints such a file, which would always match the version
   installed, waits for slice 5: first decide whether it prints the defaults or the
   settings in effect after the file, the environment and the flags.
+- *Where a key goes* (2026-12-29): a setting with a flag is a top-level key, spelled as the
+  flag is, and its variable has no double underscore. A group with no flag, or with
+  structure of its own, such as the limits and slice 5's key sets, is a table. Tables for
+  the flagged settings were the other choice: each variable would carry the two-underscore
+  trap, and grouping them is arbitrary where a setting serves both inspect and verify.
 - *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
   times; (b) the key set's loops, and the memory held; (c) the settings; (d) the tripwire.
   The limits become settable once the code under them is ready.

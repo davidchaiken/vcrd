@@ -13,6 +13,12 @@ The limits on the input have no flag, and are best set in the file: see "Limits"
 
 ## The settings
 
+A setting that corresponds to a command-line option is a key at the top of the file,
+with the options's name in lower_snake_case. The corresponding environment variable is `VCRD_`
+and then the option in UPPER_SNAKE_CASE. A group of settings with no corresponding flag, such
+as the limits, is a table in the file. Each of these environment variables has two
+underscores between the table's name and the key. For examples, see below.
+
 **Note:** `the_configuration_guide_agrees_with_vcrd`, in vcrd-cli/tests/settings.rs, reads
 this table and the example files below; `the_sample_file_has_every_key_at_its_default`
 reads its Default column.
