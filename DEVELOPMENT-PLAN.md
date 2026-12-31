@@ -1368,7 +1368,8 @@ linear, with maps keyed by `kid` and key type, by key, and by member, or to cap 
 of members; either way, give the performance tripwire a key set at the limit, as the
 timing test makes them. Maps, decided 2026-12-26, before slice 4. Done 2026-12-28: the same
 2,728 `oct` members take 3 ms, and twice as many take twice as long; the 819 Ed25519
-members, whose time is the proofs', still take 30 ms.
+members, whose time is the proofs', still take 30 ms. The tripwire's set is 32 times the
+limit, not at it (decided 2026-12-31).
 
 **Decided 2026-12-12**, before implementation:
 
@@ -1576,7 +1577,19 @@ members, whose time is the proofs', still take 30 ms.
   milestone 4.
 - *Tracking performance.* The tripwire is in the normal suite. `make test-timing` gains the
   credentials that are the worst cases of the loops above. `criterion` waits until after the
-  first release: it adds 26 crates to `Cargo.lock`'s 154.
+  first release: it adds 26 crates to `Cargo.lock`'s 154. Sizes (2026-12-31): the tripwire,
+  `vcrd-core/tests/tripwire.rs`, reads a key set of `oct` members 32 times
+  `max_key_set_bytes` and verifies with it, and fails when it reaches 10 s, not when the run
+  ends. On the maintainer's Mac, in a debug build, its 83,884 members took 0.8 s, and 62 s
+  with `repeated_positions`'s map replaced by the search it replaced. `make test` runs it in
+  the two builds with a format and a suite. `vcrd-core/tests/credential_timing.rs` raises
+  `max_values` to `max_input_bytes`, so that the input's length alone bounds the values,
+  times each credential at a quarter, a half and all of that limit, and holds the last to
+  the key sets' one second. At the limit, optimized, 12,805 names in `crit`, each also a
+  header parameter, took 0.5 s; 11,383 header parameters, each also a claim, 0.4 s; and
+  22,281 payload members 0.35 s. Sets 16 and 64 times the limit, with 5 s and 30 s, and the
+  tripwire in `make test-powerset` alone, run once for each pull request, were the other
+  choices.
 - *`make ci-ok`* stays the check for every round. A quicker target was considered and not
   added: ci-ok takes one to two minutes. Some runs in December took about six with little to
   build, for a reason not known, so the scripts print each step's time, and ci-ok's time is

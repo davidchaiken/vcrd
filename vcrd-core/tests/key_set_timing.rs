@@ -50,28 +50,17 @@ fn ed25519_members_under_ed25519() {
 /// test functions (docs/reviews/milestone-0.md, gap 1).
 #[cfg(test)]
 mod helpers {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use time::macros::datetime;
     use vcrd_core::{
         Context, FixedClock, KeySet, KeySetChecks, Limits, ProofOutcome, Registry, Report,
         Severity, verify,
     };
 
-    use super::support::proof_of;
-
-    /// The longest verify may take, the set's reading included, with a set at the limit:
-    /// generous for an optimized build, and far less than loops cubic in the members would
-    /// take.
-    const BUDGET: Duration = Duration::from_secs(1);
-
-    /// How many times each set is timed. The least time is kept, as the one least
-    /// disturbed by other work on the machine.
-    const RUNS: usize = 3;
-
-    /// The fractions of the limit each kind of set is timed at, as divisors.
-    const DIVISORS: [usize; 3] = [4, 2, 1];
+    use super::support::timing::{BUDGET, DIVISORS, least_of_runs, require_optimized_build};
+    use super::support::{key_set_of_size, proof_of};
 
     /// Times verify of `credential` with sets of members from `member`, one for each `n`,
     /// then `last`, the key that decides, at each fraction of the limit; prints each least
@@ -82,55 +71,30 @@ mod helpers {
         member: impl Fn(usize) -> Value,
         last: Value,
     ) {
-        // At run time, not in a `const` block, so that a debug build still compiles it.
-        if cfg!(debug_assertions) {
-            panic!("the budget is for an optimized build: run with `make test-timing`");
-        }
+        require_optimized_build();
         let limit = Limits::default().max_key_set_bytes;
         let registry = Registry::builtin();
         for divisor in DIVISORS {
-            let (set, members) = key_set(limit / divisor, &member, &last);
-            let least = (0..RUNS)
-                .map(|_| {
-                    let start = Instant::now();
-                    let report = verified(credential, &set, &registry);
-                    let elapsed = start.elapsed();
-                    // Verify passes, not only the deciding proof: an issuer key's proof
-                    // is correct whatever the set holds.
-                    let (proof, findings) = proof_of(&report);
-                    assert!(
-                        matches!(proof.outcome, ProofOutcome::Correct { .. })
-                            && findings.iter().all(|&(_, _, s)| s != Severity::Error),
-                        "{kind}: {findings:?}"
-                    );
-                    elapsed
-                })
-                .min()
-                .unwrap();
+            let (set, members) = key_set_of_size(limit / divisor, &member, &last);
+            let least = least_of_runs(|| {
+                let start = Instant::now();
+                let report = verified(credential, &set, &registry);
+                let elapsed = start.elapsed();
+                // Verify passes, not only the deciding proof: an issuer key's proof is
+                // correct whatever the set holds.
+                let (proof, findings) = proof_of(&report);
+                assert!(
+                    matches!(proof.outcome, ProofOutcome::Correct { .. })
+                        && findings.iter().all(|&(_, _, s)| s != Severity::Error),
+                    "{kind}: {findings:?}"
+                );
+                elapsed
+            });
             println!("{kind}: {members} members, {} bytes: {least:?}", set.len());
             if divisor == 1 {
                 assert!(least <= BUDGET, "{kind}: {least:?}, over {BUDGET:?}");
             }
         }
-    }
-
-    /// A key set of at most `bytes` bytes, serialized compactly: as many members from
-    /// `member` as fit, then `last`. Returns the set and how many members it has.
-    fn key_set(bytes: usize, member: impl Fn(usize) -> Value, last: &Value) -> (Vec<u8>, usize) {
-        let mut size = json!({"keys": [last]}).to_string().len();
-        let mut keys = Vec::new();
-        loop {
-            let next = member(keys.len());
-            size += next.to_string().len() + ",".len();
-            if size > bytes {
-                break;
-            }
-            keys.push(next);
-        }
-        keys.push(last.clone());
-        let set = json!({"keys": keys}).to_string().into_bytes();
-        assert!(set.len() <= bytes, "{} bytes, over {bytes}", set.len());
-        (set, keys.len())
     }
 
     /// Verified with `set` read as the caller's key set, checked strictly, so that a member

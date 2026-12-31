@@ -242,3 +242,59 @@ pub fn proof_of(report: &Report) -> (&ProofResult, Vec<(&'static str, Attributio
         .collect();
     (proof, findings)
 }
+
+/// A key set of at most `bytes` bytes, serialized compactly: as many members from
+/// `member` as fit, one for each `n` from 0, then `last`. Returns the set and how many
+/// members it has. Used for performance / timing tests.
+pub fn key_set_of_size(
+    bytes: usize,
+    member: impl Fn(usize) -> Value,
+    last: &Value,
+) -> (Vec<u8>, usize) {
+    let mut size = json!({"keys": [last]}).to_string().len();
+    let mut keys = Vec::new();
+    loop {
+        let next = member(keys.len());
+        size += next.to_string().len() + ",".len();
+        if size > bytes {
+            break;
+        }
+        keys.push(next);
+    }
+    keys.push(last.clone());
+    let set = json!({"keys": keys}).to_string().into_bytes();
+    assert!(set.len() <= bytes, "{} bytes, over {bytes}", set.len());
+    (set, keys.len())
+}
+
+/// What the timing tests share, `key_set_timing.rs` and `credential_timing.rs`, which
+/// `make test-timing` runs, optimized, on demand.
+pub mod timing {
+    use std::time::Duration;
+
+    /// The longest verify may take with an input at its limit, the reading of the key set
+    /// included: generous for an optimized build, and far less than a loop cubic in the
+    /// input's size would take.
+    pub const BUDGET: Duration = Duration::from_secs(1);
+
+    /// How many times each input is timed. The least time is kept, as the one least
+    /// disturbed by other work on the machine.
+    pub const RUNS: usize = 3;
+
+    /// The fractions of its limit each kind of input is timed at, as divisors, so that the
+    /// growth shows.
+    pub const DIVISORS: [usize; 3] = [4, 2, 1];
+
+    /// Fails a debug build. At run time, not in a `const` block, so that a debug build
+    /// still compiles the tests.
+    pub fn require_optimized_build() {
+        if cfg!(debug_assertions) {
+            panic!("the budget is for an optimized build: run with `make test-timing`");
+        }
+    }
+
+    /// The least of [`RUNS`] times `run` gives.
+    pub fn least_of_runs(run: impl FnMut() -> Duration) -> Duration {
+        std::iter::repeat_with(run).take(RUNS).min().unwrap()
+    }
+}

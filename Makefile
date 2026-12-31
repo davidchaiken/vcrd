@@ -98,9 +98,9 @@ test-powerset: tools-hack
 	scripts/feature-matrix.sh --powerset
 
 # Ignored by every other run, since their times depend on the machine and the build.
-# One test at a time, so that neither slows the other.
+# One test at a time, so that none slows another.
 test-timing:
-	cargo test -p vcrd-core --release --test key_set_timing -- --ignored --nocapture --test-threads=1
+	cargo test -p vcrd-core --release --test key_set_timing --test credential_timing -- --ignored --nocapture --test-threads=1
 
 # The debugging guide's image (docs/debugging.md, "From the command line"), built as the
 # guide builds it, for the platform of the machine that runs it. The debugging-image
