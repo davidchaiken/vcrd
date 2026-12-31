@@ -32,6 +32,11 @@ pub const ALL_ALGORITHMS: &str = "all";
 /// name in snake case, else from its default. The file is `--config`'s, else
 /// `VCRD_CONFIG`'s, else `$XDG_CONFIG_HOME/vcrd/config.toml` or
 /// `$HOME/.config/vcrd/config.toml`. `--now` and `--key-set` are flags only.
+///
+/// Limits on the input, such as `max_input_bytes`, have no flag: set them in the
+/// configuration file's `[limits]` table (docs/configuration.md). A variable can set one,
+/// `VCRD_LIMITS__` and the key in upper case, with two underscores after `LIMITS`; with one,
+/// it does not correspond to a setting, and is ignored without a word.
 //
 // The options are global (REQUIREMENTS §8), so clap takes them before the subcommand as
 // after it. Its own usage line would put the file before the subcommand, an order
@@ -101,9 +106,9 @@ pub struct Options {
     /// Show masked values in cleartext; safe (0) by default.
     ///
     /// 1, or the flag alone, shows every claim; 2 also shows cryptographic secrets,
-    /// such as a private key the credential carries. The level is written `--unsafe=2`
-    /// or `--unsafe 2`. In unsafe mode, vcrd emits a warning on standard error and
-    /// in the result.
+    /// such as a private key the credential carries, and the values of `VCRD_` variables
+    /// vcrd does not know. The level is written `--unsafe=2` or `--unsafe 2`. In unsafe
+    /// mode, vcrd emits a warning on standard error and in the result.
     ///
     /// Also `VCRD_UNSAFE`, or `unsafe` in the configuration file.
     #[arg(

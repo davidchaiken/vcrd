@@ -1194,7 +1194,7 @@ sole member"), so adding a member could withdraw acceptance: `{issuer key}` pass
   thumbprint and an `oct` key has none. The configurations' check in
   `vcrd-cli/tests/debugging.rs` expands a configuration's own pickers, such as **vcrd:
   hmac**'s, as well as the input picker. A test holds round (a)'s padded keys to `hmac`'s
-  own: each pair of keys that `SymmetricKey::one_key` takes for one key under an algorithm
+  own: each pair of keys that `SymmetricKey::key_under` takes for one key under an algorithm
   gives the same MAC under it (`hmac_equivalent_keys_give_the_same_mac`). `fixtures/algorithm-confusion.jwt`'s MAC is checked to verify when the issuer's
   public key is taken as the secret, since vcrd refuses the fixture on key type before it
   computes any MAC, so its own test would pass with a wrong one.
@@ -1346,7 +1346,8 @@ limits derived from a corpus nobody on the project wrote: the W3C VC test-suite 
 VC-JOSE-COSE §8's examples, and outputs of the oracles REQUIREMENTS §11 names, each with
 source and license tracked. Property tests: base64url and JWS split/join round trips, and
 the depth prescan agreeing with `serde_json`'s rejection at 128. The performance tripwire
-and a `criterion` baseline (REQUIREMENTS §11).
+(REQUIREMENTS §11); its `criterion` benchmarks wait until after the first release (decided
+2026-12-26). The size of the output bounded, whatever the input (decided 2026-12-26).
 *Quadratic loops over a key set's members* (noted 2026-11-24, measured again 2026-12-11):
 `KeySet::kids_repeated`, `KeySet::public_keys_repeated` and `KeySet::hmac_keys_repeated`
 (through `repeated_positions`), and `keys::add_members` (through `join` and
@@ -1365,7 +1366,10 @@ quadratic at least until this milestone (decided 2026-11-25), and perhaps past t
 release: when the configuration file lets the limit be raised, decide whether to make them
 linear, with maps keyed by `kid` and key type, by key, and by member, or to cap the number
 of members; either way, give the performance tripwire a key set at the limit, as the
-timing test makes them.
+timing test makes them. Maps, decided 2026-12-26, before slice 4. Done 2026-12-28: the same
+2,728 `oct` members take 3 ms, and twice as many take twice as long; the 819 Ed25519
+members, whose time is the proofs', still take 30 ms. The tripwire's set is 32 times the
+limit, not at it (decided 2026-12-31).
 
 **Decided 2026-12-12**, before implementation:
 
@@ -1400,7 +1404,9 @@ timing test makes them.
   the result's shape: [Q2], `input.source` and `input.path`, and `key_set`; (2)
   coverage, [T5]; (3) the configuration file and the environment, with stderr
   diagnostics; (4) limits in the file, the key set's quadratic loops, the performance
-  tripwire and a `criterion` baseline; (5) key sets the file names, [Q8]; (6) per-path
+  tripwire and a `criterion` baseline *(revised 2026-12-26: the size of the output
+  added, `criterion` put off)*; (5) key sets the file names, [Q8], and a flag that prints
+  the settings *(added 2026-12-29)*; (6) per-path
   designations, with a provisional hash; (7) [Q7], a VCDM 2.0 §7.1 result for
   credentials; (8) `vcrd formats`, `vcrd suites`, man pages and completions; (9) the
   corpus and the limits' defaults, [T6]; (10) fuzzing and property tests, [T2]; (11)
@@ -1507,6 +1513,108 @@ timing test makes them.
   by `plain` as lines at level 3. Standard error names the file from level 2.
 - *`-h`* leaves out the variables and the file's keys, which `--help` gives.
 
+**Decided 2026-12-26**, before slice 4 (limits, the size of the output, performance):
+
+- *The size of the output.* Found while designing the slice: a credential of 117 KB, within
+  the default limits, gave 331 MB of JSON and took 839 MB of memory. vcrd listed every
+  header value and every repeated name with its path, under one parent with a very long
+  name. Three limits bound the output, each a field of `Limits` and a setting like the
+  others:
+  - `max_examples`, 10: how many examples a finding lists of a problem that can occur many
+    times, beside the total.
+  - `max_values`, 512, in place of `max_claims`: the values in the header, and those in the
+    payload, each counted on its own. An empty object or array counts as a value, which it
+    did not. Too many is an error, as too many claims was.
+  - `max_path_bytes`, 512: the length of a path as vcrd writes it. A longer one is a new
+    error, `parse.path_too_long`, attributed to policy, and the values under it are not
+    listed.
+
+  Bounding the repeated names alone, and shortening long names where they are reported,
+  were the other choices. Shortened, two claims could show one path, and slice 6 names
+  claims by path. The three defaults are provisional until slice 9 measures the corpus
+  ([T6]).
+
+  In `text` and `plain`, the value is the last column of the header's, the claims' and the
+  metadata's tables (decided 2026-12-28), as in JSON it is the last key. `text` pads every
+  other column to its widest cell, so one value of 10,000 characters had made a 19 KB
+  credential 5 MB of text. Cutting long values short was the other choice.
+- *One finding for each kind of problem*, with `total` and `examples`, for every kind that
+  can occur many times, in the same shape when it occurs once. Keeping one finding for each
+  occurrence, with a list of the totals left out, was the other choice. A condition that
+  can occur only in a few places, such as the segments of a JWS, keeps a finding for each;
+  so does `verify.non_deciding_key_proof_correct`, one for each key `key_provenance` lists.
+- *The quadratic loops.* The five over a key set (`key_set.rs`'s `member`, `kids_repeated`,
+  `repeated_positions` and the search of `groups` in `hmac_keys_repeated`; `keys.rs`'s
+  `add_members` and `choose_caller_key`) become lookups in a `BTreeMap`, which needs no
+  random seed. The four over the credential (`Json::collect_duplicates`, and
+  `vc_jose.rs`'s `replicated_claims`, `check_crit` and `extensions`), which had no comment,
+  stay, each marked "Quadratic in the …": `max_values` bounds them. Maps for all nine, a
+  cap on a key set's members, and leaving them all were the other choices.
+- *Memory* (2026-12-28). A limit on what the result lists is not a limit on what vcrd holds:
+  a 64 KiB key set of 32,763 problems took 10 MB to read, and a 256 KiB credential of 98,181
+  values 6.5 MB, before either was cut down. So the values of the header and the payload are
+  counted by the scan that measures their depth, before the JSON is parsed, and one with
+  too many is refused with none of its values listed; and a key set's problems are counted
+  as they are found, the first `max_examples` of each kind kept. A limit on a key set's
+  members was the other choice. Found while measuring: each finding about a member whose
+  key's proof is correct kept room for every member holding that key, so 713 members with
+  the signing key took 17 MB to verify; now 0.7 MB.
+- *Where a limit is set*: the file and the environment. No flag, as decided 2026-11-18.
+- *Its name*: a `[limits]` table in the file, `max_key_set_bytes = 1048576` under it, and
+  `VCRD_LIMITS__MAX_KEY_SET_BYTES` in the environment, with two underscores between the
+  table and the key. With one, the variable does not correspond to a setting and is
+  ignored, as any unknown one is, so docs/configuration.md and `--help` say so. The
+  `config` crate takes the prefix's separator from the tables' unless it is given, so
+  `VCRD_` is given. Flat keys were the other choice. `max_bytes` becomes `max_input_bytes`.
+- *How far*: any whole number, without a warning, since `configuration` shows each limit set
+  and its source. `max_depth` above 127 is `config_invalid`: `serde_json` refuses 128 levels
+  itself, and vcrd would report valid JSON as invalid. A ceiling for each limit, and a
+  warning above the default, were the other choices. Only a whole number (2026-12-29): the
+  `config` crate rounds a float, so that −3.14 became a limit of 0, and makes a boolean,
+  `yes` or `on` 1, for `verbosity`, `clock_skew` and `unsafe` too, so vcrd refuses each as
+  `config_invalid`.
+- *Not settable yet*: `max_containment_depth` and `max_contained`, which no code reads until
+  milestone 4.
+- *Tracking performance.* The tripwire is in the normal suite. `make test-timing` gains the
+  credentials that are the worst cases of the loops above. `criterion` waits until after the
+  first release: it adds 26 crates to `Cargo.lock`'s 154. Sizes (2026-12-31): the tripwire,
+  `vcrd-core/tests/tripwire.rs`, reads a key set of `oct` members 32 times
+  `max_key_set_bytes` and verifies with it, and fails when it reaches 10 s, not when the run
+  ends. On the maintainer's Mac, in a debug build, its 83,884 members took 0.8 s, and 62 s
+  with `repeated_positions`'s map replaced by the search it replaced. `make test` runs it in
+  the two builds with a format and a suite. `vcrd-core/tests/credential_timing.rs` raises
+  `max_values` to `max_input_bytes`, so that the input's length alone bounds the values,
+  times each credential at a quarter, a half and all of that limit, and holds the last to
+  the key sets' one second. At the limit, optimized, 12,805 names in `crit`, each also a
+  header parameter, took 0.5 s; 11,383 header parameters, each also a claim, 0.4 s; and
+  22,281 payload members 0.35 s. Sets 16 and 64 times the limit, with 5 s and 30 s, and the
+  tripwire in `make test-powerset` alone, run once for each pull request, were the other
+  choices.
+- *`make ci-ok`* stays the check for every round. A quicker target was considered and not
+  added: ci-ok takes one to two minutes. Some runs in December took about six with little to
+  build, for a reason not known, so the scripts print each step's time, and ci-ok's time is
+  noted after each round.
+- *A file of every setting* (2026-12-29): docs/configuration.md gives one, each key at its
+  default and commented out, so that a copy changes nothing until a line is uncommented,
+  and keeps no default a later version changes. A test holds it to vcrd's keys and the
+  guide's defaults. A flag that prints such a file, which would always match the version
+  installed, waits for slice 5: first decide whether it prints the defaults or the
+  settings in effect after the file, the environment and the flags.
+- *Where a key goes* (2026-12-29): a setting with a flag is a top-level key, spelled as the
+  flag is, and its variable has no double underscore. A group with no flag, or with
+  structure of its own, such as the limits and slice 5's key sets, is a table. Tables for
+  the flagged settings were the other choice: each variable would carry the two-underscore
+  trap, and grouping them is arbitrary where a setting serves both inspect and verify.
+- *Variables vcrd does not know* (2026-12-30): `configuration` listed every `VCRD_`
+  variable with its value, and a script's own, such as a token, could hold a secret. Now
+  they are listed apart, in `configuration.ignored`, by name, so that a misspelled limit
+  still shows, with the value masked; `--unsafe=2`, which shows cryptographic secrets,
+  shows it, and lists it in `reveals`. Leaving them out entirely, and showing the names
+  alone at every level, were the other choices.
+- *Rounds*: (a) the output's size, with the comments on the credential's loops and the step
+  times; (b) the key set's loops, and the memory held; (c) the settings; (d) the tripwire.
+  The limits become settable once the code under them is ready.
+
 **Delivers.** `vcrd` usable unattended by a CI job or agent with a config file and no
 flags; the same result whether a setting came from a flag, the environment or the file.
 
@@ -1540,6 +1648,19 @@ so for JOSE presentations the binding claims are a protocol convention; adopt Op
 the tree (ARCHITECTURE §6). The text renderer for a tree: one block per contained report.
 [F1]: JWS JSON serialization read for credentials and presentations, with its warning and
 per-signature results.
+*A JWS in JSON form is held to `max_values`*, as a compact one is: the values of the outer
+object, and of each header and payload in it, are counted before each is parsed (decided
+2026-12-28). Until then its size and depth alone are checked before it is parsed: 256 KiB
+of small values takes 6.3 MB of memory, only for the finding to name what the input is.
+`Limits::max_containment_depth` and `max_contained` become settings, as the other limits are
+(milestone 3, decided 2026-12-26).
+*Bug: empty objects and arrays are dropped* (found 2026-12-25, scheduled 2026-12-26). A
+member whose value is `{}` or `[]`, such as `"degree": {}`, appears nowhere in the result, in
+the payload or in the header, so a reader cannot tell that it was there: `flatten` in
+`vc_jose.rs` and `header_leaves` in `view.rs` list scalars only. List each with its path and
+its type, `object` or `array`, and correct the sentences that say only scalars are listed
+(ARCHITECTURE §3 and §7, docs/output.md). Milestone 3's slice 4 already counts them against
+`max_values`.
 
 **Delivers.** `vcrd verify presentation.jwt` with expected-nonce and expected-audience
 flags (names implementation-time), reporting the holder proof and each contained
@@ -1550,7 +1671,7 @@ credential separately.
 presentation enveloping an `application/vc+sd-jwt` credential (contained parse fails,
 named by media type, attributed to vcrd); wrong nonce (holder proof fails replay binding);
 no parameters (`not_evaluated`); nesting over the cap; a self-asserted credential without
-`holder`.
+`holder`; an empty object and an empty array, in the payload and in the header, each listed.
 
 **Closes.** [F1]; and implements the containment design (ARCHITECTURE §3, §4, §6).
 
@@ -1606,6 +1727,8 @@ extension point of their own (ARCHITECTURE §5). Before the suites are built, de
 whether the caller's algorithm allowlist, whose names are IANA's JWS algorithms
 (milestone 2, slice 5), also names Data Integrity cryptosuites, or the algorithms they
 use (noted 2026-11-28).
+*A Data Integrity credential is held to `max_values`*: its values are counted before it is
+parsed (decided 2026-12-28), as milestone 4 does for a JWS in JSON form.
 
 **Delivers.** `vcrd verify credential.jsonld` for both cryptosuites, offline, against
 `did:key` and caller-supplied keys; an unpinned or inline `@context` reported at error
@@ -1737,6 +1860,9 @@ of REQUIREMENTS §15 over every standard now in scope.
   salt length, from `rsa`'s `pss::VerifyingKey::new_with_auto_salt_len` after the fixed
   check fails, would tell an issuer what to fix. `rsa` 0.10 does not return the length it
   detects, so the finding could not say what it was.
+- **`criterion` benchmarks** (REQUIREMENTS §11; milestone 3, decided 2026-12-26), when there
+  is a performance goal to track. Until then `make test-timing` times the worst cases on
+  demand, and the tripwire in the normal suite catches a gross regression.
 - Proof chains; any algorithm deferred in milestone 2; Windows CI; SBOM and reproducible
   builds; a CI differential job beyond the local harness; registration against the W3C
   test suites (REQUIREMENTS §14).

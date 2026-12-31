@@ -167,9 +167,8 @@ fn a_key_set_with_problems_is_rejected_unless_lenient() {
     }
 }
 
-/// The key set's size is capped before it is parsed (ARCHITECTURE §4); the CLI has no
-/// flag to raise the cap until milestone 3's configuration file. The oversize file is
-/// generated here rather than committed.
+/// The key set's size is capped before it is parsed (ARCHITECTURE §4); tests/settings.rs
+/// raises and lowers the cap. The oversize file is generated here rather than committed.
 #[test]
 fn a_key_set_over_the_size_limit_is_a_caller_error() {
     let limit = Limits::default().max_key_set_bytes;
@@ -196,38 +195,75 @@ fn inspect_does_not_read_the_key_set() {
     assert_eq!(out["findings"], json!([]), "{out}");
 }
 
-/// With `--key-set-checks lenient`, an ignored member is reported by verify, with its
-/// position and why (docs/findings.md).
+/// With `--key-set-checks lenient`, the ignored members are reported by verify in one
+/// finding, with how many there are, and the position of each and why, up to
+/// `Limits::max_examples` of them (docs/findings.md). The shape is the same for one.
 #[test]
-fn verify_reports_an_ignored_member() {
-    let path = key_set_file(
-        "one-ignored-member.json",
-        br#"{"keys": [{"kty": "XYZ", "kid": "k0"}]}"#,
-    );
-    let out: Value =
-        serde_json::from_str(&verified(&path, "json", &["--key-set-checks", "lenient"])).unwrap();
-    let ignored: Vec<&Value> = out["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["code"] == "verify.key_set_member_ignored")
-        .collect();
-    assert_eq!(
-        ignored,
-        [&json!({
-            "code": "verify.key_set_member_ignored",
-            "phase": "verify",
-            "attribution": "policy",
-            "severity": "warning",
-            "detail": {
-                "type": "key_set_member_ignored",
-                "index": 0,
-                "kid": "k0",
+fn verify_reports_the_ignored_members_in_one_finding() {
+    let max_examples = Limits::default().max_examples;
+    for total in [1, max_examples, max_examples + 1] {
+        let member = |index| json!({"kty": "XYZ", "kid": format!("k{index}")});
+        let set = json!({"keys": (0..total).map(member).collect::<Vec<_>>()});
+        let path = key_set_file(
+            &format!("ignored-members-{total}.json"),
+            set.to_string().as_bytes(),
+        );
+        let out: Value =
+            serde_json::from_str(&verified(&path, "json", &["--key-set-checks", "lenient"]))
+                .unwrap();
+        let ignored: Vec<&Value> = out["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "verify.key_set_member_ignored")
+            .collect();
+        let example = |index| {
+            json!({
+                "index": index,
+                "kid": format!("k{index}"),
                 "problem": {"kty_unknown": "XYZ"},
-            },
-        })],
-        "{out}"
+            })
+        };
+        let examples: Vec<Value> = (0..total.min(max_examples)).map(example).collect();
+        assert_eq!(
+            ignored,
+            [&json!({
+                "code": "verify.key_set_member_ignored",
+                "phase": "verify",
+                "attribution": "policy",
+                "severity": "warning",
+                "detail": {
+                    "type": "key_set_member_ignored",
+                    "total": total,
+                    "examples": examples,
+                },
+            })],
+            "{out}"
+        );
+    }
+}
+
+/// `text` and `plain` name each example of a problem that can occur many times by its
+/// place, `examples[0]` and so on, after the total.
+#[test]
+fn text_and_plain_name_each_example() {
+    let set = json!({"keys": [{"kty": "XYZ", "kid": "k0"}, {"kty": "XYZ", "kid": "k1"}]});
+    let path = key_set_file("two-ignored-members.json", set.to_string().as_bytes());
+    let plain = verified(&path, "plain", &["--key-set-checks", "lenient"]);
+    let line = plain
+        .lines()
+        .find(|line| line.contains("verify.key_set_member_ignored attribution="))
+        .unwrap_or_else(|| panic!("{plain}"));
+    let (_, detail) = line.split_once("severity=warning ").unwrap();
+    assert_eq!(
+        detail,
+        "examples[0].index=0 examples[0].kid=k0 examples[0].problem.kty_unknown=XYZ \
+         examples[1].index=1 examples[1].kid=k1 examples[1].problem.kty_unknown=XYZ total=2"
     );
+    let text = verified(&path, "text", &["--key-set-checks", "lenient"]);
+    for part in ["examples[0].kid: k0", "examples[1].kid: k1", "total: 2"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
 }
 
 /// A caller-supplied key names each key set member it came from, by position and `kid`,

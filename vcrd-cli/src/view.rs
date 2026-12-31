@@ -15,11 +15,12 @@ use vcrd_core::{
     DateField, DeclaredAlgorithm, DidKeyProblem, Document, DocumentKind, Finding, FindingDetail,
     IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment, KeyRef, KeySecret,
     KeySetChecks, KeySetMemberProblem, KeySetSummary, KeySourceKind, KeyType, LanguageValueProblem,
-    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Origin, Phase,
-    PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report, RevealLocation,
-    Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
+    LeafClass, MemberExclusion, MemberRef, Missing, NotDeciding, NotEvaluatedReason, Occurrences,
+    Origin, Phase, PhaseOutcome, ProofOutcome, PublicJwk, Refusal, Rendered, RenderedJson, Report,
+    RevealLocation, Revealed, Severity, Treatment, Validity, ValueKind, WeakKeyCriterion, render,
 };
 
+use crate::args::MAX_UNSAFE;
 use crate::settings::{Loaded, Source};
 
 /// `0` until the schema is declared stable (REQUIREMENTS §9).
@@ -53,8 +54,16 @@ impl Envelope {
         self
     }
 
+    /// The configuration, and in `reveals` each value of it shown in cleartext.
     pub fn with_configuration(mut self, loaded: &Loaded) -> Self {
-        self.configuration = Some(configuration(loaded));
+        let configuration = configuration(loaded);
+        let revealed = configuration.ignored.iter().filter(|i| i.value.is_some());
+        self.reveals.extend(revealed.map(|ignored| RevealView {
+            path: ignored.variable.clone(),
+            location: "configuration.ignored",
+            visibility: "revealed",
+        }));
+        self.configuration = Some(configuration);
         self
     }
 }
@@ -93,6 +102,10 @@ pub struct ConfigurationView {
     // BTreeMap sorts by key, so the JSON, text table and plain lines always
     // come out in the same order.
     pub values: BTreeMap<String, ConfiguredView>,
+    /// Each `VCRD_` variable that does not correspond to a setting, which vcrd ignored;
+    /// absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<IgnoredView>,
 }
 
 /// A value, as JSON, and its source: `flag`, `environment` or `file`.
@@ -100,6 +113,18 @@ pub struct ConfigurationView {
 pub struct ConfiguredView {
     pub value: Value,
     pub source: &'static str,
+}
+
+/// A variable vcrd ignored. Its value may be another program's secret, so it is shown
+/// only at `--unsafe=2`, with cryptographic secrets (DEVELOPMENT-PLAN.md, milestone 3,
+/// decided 2026-12-30).
+#[derive(Debug, Serialize)]
+pub struct IgnoredView {
+    pub variable: String,
+    /// `masked`, or `revealed` at `--unsafe=2`.
+    pub visibility: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 fn configuration(loaded: &Loaded) -> ConfigurationView {
@@ -120,9 +145,21 @@ fn configuration(loaded: &Loaded) -> ConfigurationView {
             (key.to_owned(), configured)
         })
         .collect();
+    // The level that shows cryptographic secrets, the highest.
+    let reveal = loaded.settings.unsafe_level >= MAX_UNSAFE;
+    let ignored = loaded
+        .ignored
+        .iter()
+        .map(|(variable, value)| IgnoredView {
+            variable: variable.clone(),
+            visibility: if reveal { "revealed" } else { "masked" },
+            value: reveal.then(|| value.clone()),
+        })
+        .collect();
     ConfigurationView {
         file: loaded.file_read().map(|path| path.display().to_string()),
         values,
+        ignored,
     }
 }
 
@@ -240,7 +277,7 @@ pub struct PhaseView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<BlockedView>,
     /// The kinds of condition this phase found: each code once, in the order first
-    /// found. The top-level `findings` list has each occurrence and its detail.
+    /// found. The top-level `findings` list has each one's detail.
     pub findings: Vec<&'static str>,
 }
 
@@ -670,8 +707,33 @@ fn finding(f: &Finding, size: Option<u64>) -> FindingView {
             Severity::Warning => "warning",
             Severity::Error => "error",
         },
-        detail: omit_absent(detail(&f.detail, size)),
+        detail: omit_absent(match &f.occurrences {
+            None => detail(&f.detail, size),
+            Some(occurrences) => repeated(&detail(&f.detail, size), occurrences, size),
+        }),
     }
+}
+
+/// The detail of a condition that can occur many times: how many times it did, and the
+/// first occurrences, each without the `type` they share (DEVELOPMENT-PLAN.md, milestone
+/// 3, decided 2026-12-26). The same whether there is one occurrence or many.
+fn repeated(first: &Value, occurrences: &Occurrences, size: Option<u64>) -> Value {
+    let examples: Vec<Value> = occurrences
+        .examples
+        .iter()
+        .map(|example| {
+            let mut example = detail(example, size);
+            if let Some(members) = example.as_object_mut() {
+                members.remove("type");
+            }
+            example
+        })
+        .collect();
+    json!({
+        "type": first.get("type"),
+        "total": occurrences.total,
+        "examples": examples,
+    })
 }
 
 /// A detail without the members that have no value: `detail` writes an absent `Option`
@@ -714,9 +776,26 @@ fn detail(detail: &FindingDetail, size: Option<u64>) -> Value {
             "limit": limit,
             "found": found,
         }),
-        FindingDetail::TooManyClaims { limit } => {
-            json!({"type": "too_many_claims", "limit": limit})
-        }
+        FindingDetail::TooManyValues {
+            segment,
+            limit,
+            found,
+        } => json!({
+            "type": "too_many_values",
+            "segment": jws_segment(*segment),
+            "limit": limit,
+            "found": found,
+        }),
+        FindingDetail::PathTooLong {
+            segment,
+            limit,
+            found,
+        } => json!({
+            "type": "path_too_long",
+            "segment": jws_segment(*segment),
+            "limit": limit,
+            "found": found,
+        }),
         FindingDetail::TrailingWhitespace { bytes } => {
             json!({"type": "trailing_whitespace", "bytes": bytes})
         }

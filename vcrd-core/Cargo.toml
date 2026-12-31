@@ -76,3 +76,13 @@ required-features = ["vc-jose", "jws"]
 [[test]]
 name = "key_set_timing"
 required-features = ["vc-jose", "jws"]
+
+# Needs a format and a suite. Ignored: `make test-timing` runs it.
+[[test]]
+name = "credential_timing"
+required-features = ["vc-jose", "jws"]
+
+# Needs a format and a suite.
+[[test]]
+name = "tripwire"
+required-features = ["vc-jose", "jws"]

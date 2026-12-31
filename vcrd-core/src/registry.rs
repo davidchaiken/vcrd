@@ -53,7 +53,7 @@ pub trait ProofSuite {
 
 /// A key's type, as a JWK names it: `kty` (RFC 7517 §4.1), and `crv` for the key types
 /// that have one (RFC 7518 §6.2.1.1; RFC 8037 §2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyType<'a> {
     pub kty: &'a str,
     pub crv: Option<&'a str>,

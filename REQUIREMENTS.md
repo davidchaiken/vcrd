@@ -552,7 +552,9 @@ a short, human-scannable form, so a caller can tell whether a field matches or d
 across two credentials/transactions without seeing the plaintext. `--unsafe` (global,
 same family as the network opt-in flags, §6) shows every claim value in cleartext, and
 `--unsafe=2` also shows every cryptographic secret the credential carries, such as a
-private key; either triggers a human-visible stderr warning banner. Every reveal — a designated path or
+private key, and the values of the tool's environment variables that do not correspond
+to a setting, which may hold another program's secrets; either triggers a human-visible
+stderr warning banner. Every reveal — a designated path or
 `--unsafe` — is reported by a structured marker in the result itself (e.g. a top-level
 field in JSON output listing each path shown in cleartext or hashed), so a script or
 agent consuming stdout — not just a human reading a terminal — can detect that the
@@ -959,7 +961,8 @@ phase built on the same core), and the risk-based trust-advice layer described i
   used here specifically because it compares against a stored statistical baseline rather
   than a bare wall-clock threshold, which is what avoids CI-machine-variance flakiness;
   it's also itself dual MIT/Apache-2.0 licensed. Benchmarks are run on demand or on a
-  schedule, not as a PR gate.
+  schedule, not as a PR gate. They come after the first release; until then, timing tests
+  run on demand cover the inputs known to be the slowest.
 - **Code coverage** is measured with `cargo-llvm-cov`, in CI on every pull request and
   locally on demand, and reported per file. It informs review and does not gate it. Each
   pull request commits the per-file table, so that its diff shows how coverage changed,

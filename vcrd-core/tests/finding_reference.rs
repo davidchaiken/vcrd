@@ -1,8 +1,11 @@
 //! docs/findings.md documents every code `FindingDetail::code` returns, and no other
-//! (DEVELOPMENT-PLAN.md, milestone 1).
+//! (DEVELOPMENT-PLAN.md, milestone 1), and says of each whether it can occur many times
+//! (milestone 3, decided 2026-12-26).
 
 use std::collections::BTreeSet;
 use std::fs;
+
+use vcrd_core::REPEATABLE;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const PHASES: [&str; 3] = ["parse.", "inspect.", "verify."];
@@ -44,4 +47,31 @@ fn the_finding_reference_documents_every_code_and_no_other() {
         missing.is_empty() && absent.is_empty(),
         "add to docs/findings.md: {missing:?}; remove from it: {absent:?}"
     );
+}
+
+/// The entry of a code whose finding has a total and examples says "Detail of each
+/// example", and every other entry "Detail".
+#[test]
+fn the_finding_reference_says_which_findings_have_examples() {
+    let reference = fs::read_to_string(format!("{ROOT}/docs/findings.md")).unwrap();
+    let mut with_examples = BTreeSet::new();
+    let mut neither = Vec::new();
+    for entry in reference.split("<a id=\"").skip(1) {
+        let (id, text) = entry.split_once('"').unwrap();
+        if !PHASES.iter().any(|p| id.starts_with(p)) {
+            continue;
+        }
+        match (
+            text.contains("\n- **Detail.** "),
+            text.contains("\n- **Detail of each example.** "),
+        ) {
+            (true, false) => {}
+            (false, true) => {
+                with_examples.insert(id);
+            }
+            _ => neither.push(id),
+        }
+    }
+    assert!(neither.is_empty(), "no one detail: {neither:?}");
+    assert_eq!(with_examples, BTreeSet::from(REPEATABLE));
 }

@@ -52,10 +52,13 @@ help:
 	@echo "make clean-build    all build output, lints-fire's included; tools stay"
 	@echo "make clean-all      everything, the tools included"
 
+# When this make started, in seconds since 1970, for the time ci-ok took.
+STARTED := $(shell date +%s)
+
 # Keep equal to the needs of the ci-ok job in ci.yml, less test-powerset: locally,
 # the supported builds are enough, and `make test-powerset` runs the rest on demand.
 ci-ok: fmt test lints-fire supply-chain
-	@echo "ci-ok: every required job passed; CI also requires test-powerset"
+	@echo "ci-ok: every required job passed in $$(($$(date +%s) - $(STARTED))) s; CI also requires test-powerset"
 
 fmt:
 	cargo fmt --all --check
@@ -95,9 +98,9 @@ test-powerset: tools-hack
 	scripts/feature-matrix.sh --powerset
 
 # Ignored by every other run, since their times depend on the machine and the build.
-# One test at a time, so that neither slows the other.
+# One test at a time, so that none slows another.
 test-timing:
-	cargo test -p vcrd-core --release --test key_set_timing -- --ignored --nocapture --test-threads=1
+	cargo test -p vcrd-core --release --test key_set_timing --test credential_timing -- --ignored --nocapture --test-threads=1
 
 # The debugging guide's image (docs/debugging.md, "From the command line"), built as the
 # guide builds it, for the platform of the machine that runs it. The debugging-image

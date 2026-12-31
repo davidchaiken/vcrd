@@ -387,7 +387,8 @@ fn sections(envelope: &Envelope, verbosity: u8) -> Vec<Section> {
     sections
 }
 
-/// The configuration: the file read, then each value a source gave, with its source.
+/// The configuration: the file read, each value a source gave, with its source, and each
+/// variable vcrd ignored, its value masked as a claim's is.
 fn configuration_sections(configuration: &ConfigurationView) -> Vec<Section> {
     let mut sections = Vec::new();
     let mut title = Some("Configuration");
@@ -413,12 +414,39 @@ fn configuration_sections(configuration: &ConfigurationView) -> Vec<Section> {
             .collect();
         sections.push(Section {
             name: "configuration.values".to_owned(),
-            title,
+            title: title.take(),
             body: Body::Table {
                 columns: vec![
                     column("Setting", "setting"),
                     column("Value", "value"),
                     column("Source", "source"),
+                ],
+                rows,
+                named_by_first: true,
+            },
+        });
+    }
+    if !configuration.ignored.is_empty() {
+        let rows = configuration
+            .ignored
+            .iter()
+            .map(|ignored| Row {
+                name: ignored.variable.clone(),
+                cells: vec![
+                    text_cell(ignored.variable.clone()),
+                    text_cell(ignored.visibility),
+                    text_cell(ignored.value.clone().unwrap_or_else(|| MASKED.to_owned())),
+                ],
+            })
+            .collect();
+        sections.push(Section {
+            name: "configuration.ignored".to_owned(),
+            title,
+            body: Body::Table {
+                columns: vec![
+                    column("Ignored variable", "variable"),
+                    column("Visibility", "visibility"),
+                    column("Value", "value"),
                 ],
                 rows,
                 named_by_first: true,
@@ -812,13 +840,15 @@ fn members_phrase(members: &[MemberView]) -> Option<String> {
 
 /// Values: the claims, the metadata or the header. The Visibility column says
 /// whether each is sensitive and, if so, whether it is shown, which is how `text` and
-/// `plain` report a reveal.
+/// `plain` report a reveal. The value comes last: `text` pads every other column to its
+/// widest cell, and a value can be as long as the input (DEVELOPMENT-PLAN.md, milestone 3,
+/// decided 2026-12-28).
 fn leaves(name: &'static str, title: &'static str, leaves: &[LeafView]) -> Section {
     let columns = vec![
         column("Path", "path"),
         column("Type", "type"),
-        column("Value", "value"),
         column("Visibility", "visibility"),
+        column("Value", "value"),
     ];
     let rows = leaves
         .iter()
@@ -827,8 +857,8 @@ fn leaves(name: &'static str, title: &'static str, leaves: &[LeafView]) -> Secti
             cells: vec![
                 text_cell(leaf.path.clone()),
                 text_cell(leaf.kind),
-                value_cell(name, leaf),
                 text_cell(leaf.visibility),
+                value_cell(name, leaf),
             ],
         })
         .collect();
@@ -875,10 +905,16 @@ fn findings(listed: &[(usize, &FindingView)]) -> Section {
 }
 
 /// A finding's detail as name and value pairs, nested objects flattened to dotted
-/// names. `type` is left out: the code already says it.
+/// names, and a repeated condition's examples to a name for each, such as
+/// `examples[0].path`. `type` is left out: the code already says it.
 fn detail_pairs(detail: &Value) -> Vec<(String, String)> {
     fn walk(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
         match value {
+            Value::Array(examples) if prefix == "examples" => {
+                for (index, example) in examples.iter().enumerate() {
+                    walk(&format!("{prefix}[{index}]"), example, out);
+                }
+            }
             Value::Object(members) => {
                 for (name, value) in members {
                     let name = if prefix.is_empty() {

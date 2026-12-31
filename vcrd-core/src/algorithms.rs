@@ -87,7 +87,8 @@ impl AlgorithmAllowlist {
     /// Every name that is not is reported, once.
     ///
     /// Quadratic in the names refused, as each is compared with those already refused;
-    /// the command line bounds them. The names allowed are at most [`JWS_ALGORITHMS`].
+    /// the caller's own settings hold them: the command line, the environment or the
+    /// configuration file. The names allowed are at most [`JWS_ALGORITHMS`].
     pub fn new<I>(names: I) -> Result<Self, AllowlistError>
     where
         I: IntoIterator,

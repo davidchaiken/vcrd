@@ -214,4 +214,4 @@ grep -q -x -F 'unsafe_code = "forbid"' Cargo.toml || {
 }
 echo "ok: #![forbid(unsafe_code)] in every crate root, and forbidden in Cargo.toml"
 
-echo "All lint checks fired as expected."
+echo "All lint checks fired as expected, in $SECONDS s."

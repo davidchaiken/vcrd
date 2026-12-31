@@ -83,8 +83,50 @@ impl Json {
         }
     }
 
+    /// Calls `visit` with each value and its path, in input order. The values are those
+    /// [`extent`] counts: the scalars, and the empty arrays and objects.
+    #[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+    pub(crate) fn each_value<'a>(
+        &'a self,
+        path: &mut Path<'a>,
+        visit: &mut impl FnMut(&Path<'a>, &'a Json),
+    ) {
+        match self {
+            Json::Array(items) if !items.is_empty() => {
+                for (index, item) in items.iter().enumerate() {
+                    path.push(Step::Index(index));
+                    item.each_value(path, visit);
+                    path.pop();
+                }
+            }
+            Json::Object(members) if !members.is_empty() => {
+                for member in members {
+                    path.push(Step::Name(&member.name));
+                    member.value.each_value(path, visit);
+                    path.pop();
+                }
+            }
+            value => visit(path, value),
+        }
+    }
+
+    /// The length of the longest path to a value, in bytes, as [`path_string`] writes it.
+    /// Linear in the JSON's size, however long its names are.
+    #[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+    pub(crate) fn longest_path(&self) -> usize {
+        let mut longest = 0;
+        self.each_value(&mut Path::default(), &mut |path, _| {
+            longest = longest.max(path.text().len());
+        });
+        longest
+    }
+
     /// Every member name that repeats within one object, with its path and how many
     /// times it appears, in the order the names first appear.
+    ///
+    /// Quadratic in an object's members, as each name is compared with those already
+    /// counted; `Limits::max_values` bounds the members of a header or payload inspected
+    /// (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
     pub fn duplicate_names(&self) -> Vec<DuplicateName> {
         let mut found = Vec::new();
         self.collect_duplicates(&mut Vec::new(), &mut found);
@@ -137,9 +179,47 @@ pub struct DuplicateName {
 }
 
 /// One step of a path from a document's root.
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Step<'a> {
     Name(&'a str),
     Index(usize),
+}
+
+/// The path to where a walk has reached, with its text, which each step adds to and takes
+/// from, so that a walk writes each name once however many values are under it.
+#[derive(Debug, Default)]
+#[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+pub(crate) struct Path<'a> {
+    /// Each step, with the length of the text before it.
+    steps: Vec<(Step<'a>, usize)>,
+    text: String,
+}
+
+#[cfg_attr(not(feature = "vc-jose"), allow(dead_code))]
+impl<'a> Path<'a> {
+    pub fn push(&mut self, step: Step<'a>) {
+        self.steps.push((step, self.text.len()));
+        push_step(&mut self.text, step);
+    }
+
+    pub fn pop(&mut self) {
+        if let Some((_, length)) = self.steps.pop() {
+            self.text.truncate(length);
+        }
+    }
+
+    /// As [`path_string`] writes it.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The names on the path, without the indices.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.steps.iter().filter_map(|(step, _)| match step {
+            Step::Name(name) => Some(*name),
+            Step::Index(_) => None,
+        })
+    }
 }
 
 /// `credentialSubject.degree.name`, `type[1]`. A name that is not a plain identifier
@@ -147,22 +227,26 @@ pub(crate) enum Step<'a> {
 pub(crate) fn path_string(path: &[Step<'_>]) -> String {
     let mut out = String::new();
     for step in path {
-        match step {
-            Step::Index(index) => out.push_str(&format!("[{index}]")),
-            Step::Name(name) if is_plain(name) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(name);
-            }
-            Step::Name(name) => {
-                out.push('[');
-                push_json_string(&mut out, name);
-                out.push(']');
-            }
-        }
+        push_step(&mut out, *step);
     }
     out
+}
+
+fn push_step(out: &mut String, step: Step<'_>) {
+    match step {
+        Step::Index(index) => out.push_str(&format!("[{index}]")),
+        Step::Name(name) if is_plain(name) => {
+            if !out.is_empty() {
+                out.push('.');
+            }
+            out.push_str(name);
+        }
+        Step::Name(name) => {
+            out.push('[');
+            push_json_string(out, name);
+            out.push(']');
+        }
+    }
 }
 
 fn is_plain(name: &str) -> bool {
@@ -185,12 +269,24 @@ fn push_json_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// The deepest nesting of arrays and objects in JSON text: 0 for a scalar, 1 for
-/// `{}` or `[]`. A byte scan that skips strings, so that a depth limit can be applied
-/// before any parser runs (ARCHITECTURE §4). Linear in the input and allocates
-/// nothing; on text that is not JSON it returns some number and never fails.
-pub fn nesting_depth(bytes: &[u8]) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
+/// What JSON text holds, as [`extent`] measures it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    /// The deepest nesting of arrays and objects: 0 for a scalar, 1 for `{}` or `[]`.
+    pub depth: usize,
+    /// How many scalars, and empty arrays and objects.
+    pub values: usize,
+}
+
+/// How deep JSON text nests and how many values it has, by a byte scan that skips strings,
+/// so that both limits can be applied before any parser runs and builds a tree many times
+/// the text's size (ARCHITECTURE §4). Linear in the input and allocates nothing; on text
+/// that is not JSON it returns some numbers and never fails.
+///
+/// The values are one more than the commas. Text with one value has no comma, and an array
+/// or object of n items has n − 1 of its own, beside those of its items.
+pub fn extent(bytes: &[u8]) -> Extent {
+    let (mut depth, mut deepest, mut values) = (0usize, 0usize, 1usize);
     let (mut in_string, mut escaped) = (false, false);
     for &b in bytes {
         if in_string {
@@ -210,10 +306,14 @@ pub fn nesting_depth(bytes: &[u8]) -> usize {
                 deepest = deepest.max(depth);
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' => values = values.saturating_add(1),
             _ => {}
         }
     }
-    deepest
+    Extent {
+        depth: deepest,
+        values,
+    }
 }
 
 impl<'de> Deserialize<'de> for Json {
@@ -325,6 +425,16 @@ mod tests {
         );
     }
 
+    /// `Limits::DEEPEST_PARSED` is the parser's own limit: JSON that deep parses, and one
+    /// level more does not.
+    #[test]
+    fn the_parser_reads_json_as_deep_as_deepest_parsed_and_no_deeper() {
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let deepest = crate::Limits::DEEPEST_PARSED;
+        assert!(Json::parse(nested(deepest).as_bytes()).is_ok());
+        assert!(Json::parse(nested(deepest + 1).as_bytes()).is_err());
+    }
+
     #[test]
     fn rejects_trailing_characters() {
         assert!(Json::parse(br#"{"a": 1} x"#).is_err());
@@ -343,24 +453,39 @@ mod tests {
     }
 
     #[test]
-    fn nesting_depth_skips_strings_and_escapes() {
-        assert_eq!(nesting_depth(b"3"), 0);
-        assert_eq!(nesting_depth(b"{}"), 1);
-        // object, array, object, array
-        assert_eq!(nesting_depth(br#"{"a": [[1], {"b": []}]}"#), 4);
-        assert_eq!(nesting_depth(br#"["[[[", "\"[{", "\\"]"#), 1);
+    fn extent_skips_strings_and_escapes() {
+        let extent = |text: &str| {
+            let Extent { depth, values } = extent(text.as_bytes());
+            (depth, values)
+        };
+        assert_eq!(extent("3"), (0, 1));
+        assert_eq!(extent("{}"), (1, 1));
+        // object, array, object, array; 1 and the empty array
+        assert_eq!(extent(r#"{"a": [[1], {"b": []}]}"#), (4, 2));
+        assert_eq!(extent(r#"["[[[,", "\"[{,", "\\"]"#), (1, 3));
         // Not JSON: some answer, no panic.
-        assert_eq!(nesting_depth(b"]]]{"), 1);
+        assert_eq!(extent("]]]{,"), (1, 2));
     }
 
-    /// Depth as the parsed structure has it.
-    fn depth(value: &serde_json::Value) -> usize {
+    /// The extent as `serde_json`'s structure has it.
+    fn value_extent(value: &serde_json::Value) -> Extent {
         match value {
-            serde_json::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
-            serde_json::Value::Object(members) => {
-                1 + members.values().map(depth).max().unwrap_or(0)
-            }
-            _ => 0,
+            serde_json::Value::Array(items) => around(items.iter().map(value_extent)),
+            serde_json::Value::Object(members) => around(members.values().map(value_extent)),
+            _ => Extent {
+                depth: 0,
+                values: 1,
+            },
+        }
+    }
+
+    /// The extent of an array or object, from its items'.
+    fn around(items: impl Iterator<Item = Extent>) -> Extent {
+        let (depths, values): (Vec<_>, Vec<_>) = items.map(|i| (i.depth, i.values)).unzip();
+        Extent {
+            depth: 1 + depths.iter().max().unwrap_or(&0),
+            // An empty one is a value itself.
+            values: values.iter().sum::<usize>().max(1),
         }
     }
 
@@ -383,19 +508,17 @@ mod tests {
         })
     }
 
-    /// Depth as vcrd's own tree has it, duplicate members included: the text nests as
-    /// deep as its deepest member, even one a parser that keeps the last would drop.
-    fn tree_depth(json: &Json) -> usize {
+    /// The extent as vcrd's own tree has it, duplicate members included: the text nests as
+    /// deep as its deepest member, even one a parser that keeps the last would drop, and has
+    /// that member's values.
+    fn tree_extent(json: &Json) -> Extent {
         match json {
-            Json::Scalar(_) => 0,
-            Json::Array(items) => 1 + items.iter().map(tree_depth).max().unwrap_or(0),
-            Json::Object(members) => {
-                1 + members
-                    .iter()
-                    .map(|m| tree_depth(&m.value))
-                    .max()
-                    .unwrap_or(0)
-            }
+            Json::Scalar(_) => Extent {
+                depth: 0,
+                values: 1,
+            },
+            Json::Array(items) => around(items.iter().map(tree_extent)),
+            Json::Object(members) => around(members.iter().map(|m| tree_extent(&m.value))),
         }
     }
 
@@ -508,27 +631,33 @@ mod tests {
     proptest::proptest! {
         /// The byte scan agrees with the parsed structure on JSON text in any
         /// spelling. `serde_json` parses each document, which also confirms the
-        /// generator wrote valid JSON.
+        /// generator wrote valid JSON. The values counted are those a walk visits, which
+        /// the result lists.
         #[test]
-        fn nesting_depth_matches_the_parsed_structure_in_any_spelling(text in json_text()) {
+        fn extent_matches_the_parsed_structure_in_any_spelling(text in json_text()) {
             let parsed = Json::parse(text.as_bytes());
             proptest::prop_assert!(parsed.is_ok(), "not JSON: {text:?}");
-            proptest::prop_assert_eq!(nesting_depth(text.as_bytes()), tree_depth(&parsed.unwrap()));
+            let parsed = parsed.unwrap();
+            let scanned = extent(text.as_bytes());
+            proptest::prop_assert_eq!(scanned, tree_extent(&parsed));
+            let mut visited = 0;
+            parsed.each_value(&mut Path::default(), &mut |_, _| visited += 1);
+            proptest::prop_assert_eq!(scanned.values, visited);
         }
 
         /// The byte scan agrees with the parsed structure on every JSON document,
         /// compact or pretty-printed.
         #[test]
-        fn nesting_depth_matches_the_parsed_structure(value in json_value()) {
+        fn extent_matches_the_parsed_structure(value in json_value()) {
             let compact = serde_json::to_vec(&value).unwrap();
             let pretty = serde_json::to_vec_pretty(&value).unwrap();
-            proptest::prop_assert_eq!(nesting_depth(&compact), depth(&value));
-            proptest::prop_assert_eq!(nesting_depth(&pretty), depth(&value));
+            proptest::prop_assert_eq!(extent(&compact), value_extent(&value));
+            proptest::prop_assert_eq!(extent(&pretty), value_extent(&value));
         }
 
         #[test]
-        fn nesting_depth_never_fails_on_arbitrary_bytes(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
-            let _ = nesting_depth(&bytes);
+        fn extent_never_fails_on_arbitrary_bytes(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512)) {
+            let _ = extent(&bytes);
         }
     }
 }

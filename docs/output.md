@@ -87,7 +87,7 @@ Claim values are masked by default (REQUIREMENTS §8). `--unsafe` shows them:
 |---|---|
 | none, or `--unsafe=0` | metadata only |
 | `--unsafe`, `--unsafe=1` or `--unsafe 1` | metadata and claims |
-| `--unsafe=2` or `--unsafe 2` | metadata, claims, and cryptographic secrets, such as the private-key members of a `jwk` the credential carries |
+| `--unsafe=2` or `--unsafe 2` | metadata, claims, and cryptographic secrets, such as the private-key members of a `jwk` the credential carries; also the values of `VCRD_` variables vcrd does not know, which may be another program's secrets ([`configuration`](#configuration)) |
 
 A level is read after `--unsafe` only when it is `0`, `1` or `2`, so `vcrd --unsafe f.jwt`
 means level 1; a file with one of those names is written `./2`.
@@ -116,7 +116,11 @@ VCRD_UNSAFE=1 vcrd inspect examples/ed25519.jwt --format json 2>/dev/null | jq -
 
 The credential's claims (`credential.claims`), its metadata (`credential.metadata`) and
 the header (`format.header`) are each a list of values, one per JSON scalar, in input
-order:
+order. A header or payload with more values than its limit, 512 by default, fails parse,
+and none of its values are listed
+([`parse.too_many_values`](findings.md#parse.too_many_values)). One with a path over its
+limit, 512 bytes by default, fails parse too, and only the values at paths that long are
+left out ([`parse.path_too_long`](findings.md#parse.path_too_long)):
 
 | Key | Present | Value |
 |---|---|---|
@@ -137,9 +141,10 @@ and `plain` adds `visibility=…` to each value's line. A secret stays `masked` 
 
 Every revealed value is also listed in `reveals`, as `{path, location, visibility}`, so
 that a script can tell whether anything was revealed without reading every value.
-`location` is the key the path is relative to: `credential.claims`, `format.header`, or
+`location` is the key the path is relative to: `credential.claims`, `format.header`,
 `proofs`, for a caller-supplied symmetric key's `k`, as in
-`[0].key_provenance.keys[0].jwk.k`; `visibility` is `revealed`, as on the value itself.
+`[0].key_provenance.keys[0].jwk.k`, or `configuration.ignored`, for a variable vcrd does
+not know, whose name is the path; `visibility` is `revealed`, as on the value itself.
 
 ## `format.header`
 
@@ -223,10 +228,19 @@ it as a table, and `plain` as lines under `configuration`, at level 3.
 | Key | Present | Value |
 |---|---|---|
 | `file` | when a configuration file was read | its path, as `--config` or `VCRD_CONFIG` gives it, or the default file's |
-| `values` | always | one member for each value given, named by its key in the file; a setting left at its default has none |
+| `values` | always | one member for each value given, named by its key in the file, a limit by its dotted key, such as `limits.max_key_set_bytes`; a setting left at its default has none |
+| `ignored` | when a `VCRD_` variable does not correspond to a setting | each such variable, which vcrd ignored, sorted by name |
 
 Each member of `values` has a `value` and a `source`: `flag`, `environment` or `file`,
-whichever decided it. A `VCRD_` variable that names no setting is listed too.
+whichever decided it.
+
+Each item of `ignored` has the variable and a `visibility`, as the credential's values do.
+The value may be another program's secret, so `visibility` is `masked` by default. The value
+is shown with `visibility` as `revealed` only at `--unsafe=2`. For example,
+`VCRD_LIMITS_MAX_DEPTH` (with one underscore where a limit's variable has two) does not
+correspond to a limit setting and is listed here: `text` shows a table of the variables, and
+`plain` a line for each, such as
+`configuration.ignored.VCRD_LIMITS_MAX_DEPTH: visibility=masked value=(masked)`.
 
 ```bash
 VCRD_CLOCK_SKEW=60 vcrd verify examples/ed25519.jwt --no-config --format json | jq -c '.configuration'
@@ -243,7 +257,7 @@ One object for each of `parse`, `inspect` and `verify`, always in that order:
 | Key | Present | Value |
 |---|---|---|
 | `outcome` | always | what happened to the phase; see below |
-| `findings` | always | the kinds of condition this phase found: each finding code once, in the order first found. The top-level `findings` list has every occurrence, with its attribution, severity and detail, such as which segment or which member it concerns. |
+| `findings` | always | the kinds of condition this phase found: each finding code once, in the order first found. The top-level `findings` list has each one's attribution, severity and detail, such as which segment or which member it concerns. |
 | `blocked_by` | when `outcome` is `not_reached` because of an earlier phase | why the phase did not run; see below |
 
 ### `outcome`
@@ -430,7 +444,7 @@ vcrd verify credential.jwt --key-set issuer.jwks.json
 ## `findings`
 
 One entry for each condition found, in phase order. A phase's `findings` list names each
-kind of condition once; this list has every occurrence.
+kind of condition once; this list has the facts.
 
 | Key | Present | Value |
 |---|---|---|
@@ -439,6 +453,35 @@ kind of condition once; this list has every occurrence.
 | `attribution` | always | its most probable origin: `input`; `policy`, a limit the caller can change; `vcrd`, something vcrd does not support; or `environment`, such as missing key material |
 | `severity` | always | `error` fails the phase; `warning` and `info` do not |
 | `detail` | always | the facts of this condition, tagged by `type`, such as which segment or which JSON path it concerns |
+
+Some conditions can occur many times: once for each repeated member name, say, or for each
+key set member with private parameters. Such a condition has one entry, however many there
+are. Its `detail` has `total`, how many, and `examples`, the first of them, at most 10. The
+shape is the same when there is only one:
+
+```json
+{
+  "code": "inspect.duplicate_name",
+  "phase": "inspect",
+  "attribution": "input",
+  "severity": "error",
+  "detail": {
+    "examples": [
+      {
+        "count": 2,
+        "path": "credentialSubject.achievement.criteria.narrative",
+        "segment": "payload"
+      }
+    ],
+    "total": 1,
+    "type": "duplicate_name"
+  }
+}
+```
+
+[findings.md](findings.md) says which conditions these are: their entries have "Detail of
+each example". `text` and `plain` name each example by its place, such as
+`examples[0].path`.
 
 ## `not_evaluated`
 
@@ -467,6 +510,7 @@ vcrd verify examples/ed25519.jwt --now 2026-10-01T00:00:00Z
 
 ```text
  Status                passed
+ Input                 examples/ed25519.jwt
  Kind                  credential
  Issuer                did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
  Types                 VerifiableCredential, ExampleDegreeCredential
@@ -486,12 +530,12 @@ Proof
  Deciding proof key   issuer key, from did:key
 
 Claims
- Path                          | Type   | Value    | Visibility
--------------------------------+--------+----------+------------
- credentialSubject.degree.name | string | (masked) | masked
- credentialSubject.degree.type | string | (masked) | masked
- credentialSubject.id          | string | (masked) | masked
- id                            | string | (masked) | masked
+ Path                          | Type   | Visibility | Value
+-------------------------------+--------+------------+----------
+ credentialSubject.degree.name | string | masked     | (masked)
+ credentialSubject.degree.type | string | masked     | (masked)
+ credentialSubject.id          | string | masked     | (masked)
+ id                            | string | masked     | (masked)
 
 Findings
  Not shown   1 info finding (see --verbosity 2)
@@ -515,6 +559,8 @@ vcrd verify fixtures/exp-past.jwt --now 2026-10-01T00:00:00Z --format plain
 
 ```text
 status: verify_failed
+input.source: file
+input.path: fixtures/exp-past.jwt
 credential.kind: credential
 credential.issuer: did:key:z6MkpsLTxWPDwHepjwD5uTTUjkg9edkaFWqSMjejg6SPTv3N
 credential.types: VerifiableCredential, ExampleDegreeCredential
@@ -531,10 +577,10 @@ proofs[0].key_provenance.deciding: 0
 proofs[0].key_provenance.keys[0].kinds: issuer_identifier
 proofs[0].key_provenance.keys[0].method: did:key
 proofs[0].key_provenance.keys[0].proof: correct
-credential.claims.credentialSubject.degree.name: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.degree.type: type=string value=(masked) visibility=masked
-credential.claims.credentialSubject.id: type=string value=(masked) visibility=masked
-credential.claims.id: type=string value=(masked) visibility=masked
+credential.claims.credentialSubject.degree.name: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.degree.type: type=string visibility=masked value=(masked)
+credential.claims.credentialSubject.id: type=string visibility=masked value=(masked)
+credential.claims.id: type=string visibility=masked value=(masked)
 findings[1]: code=verify.proof_expired attribution=input severity=error claim=exp now=2026-10-01T00:00:00Z skew_seconds=0 value=1780272000 value_date_time=2026-06-01T00:00:00Z
 findings: 1 info finding (see --verbosity 2)
 not_evaluated.issuer_accreditation: reason=not_implemented
@@ -754,10 +800,10 @@ of error; `error.message` has the text, which vcrd also writes to standard error
 | `no_input` | No file was named and standard input is a terminal. |
 | `input_unreadable` | The credential's file, or standard input, cannot be read. |
 | `key_set_unreadable` | The file `--key-set` names cannot be read. |
-| `key_set_too_large` | The key set is over its size limit, 64 KiB, checked before it is parsed. No flag changes the limit before milestone 3's configuration file. |
+| `key_set_too_large` | The key set is over its size limit, 64 KiB by default, checked before it is parsed. `max_key_set_bytes`, in the configuration file's `[limits]` table, raises it ([configuration.md](configuration.md#limits)). |
 | `key_set_too_deep` | The key set is nested deeper than the depth limit, checked before it is parsed. |
 | `key_set_invalid` | The key set is not JSON, or not a JWK Set (RFC 7517 §5): the message says what was found, such as a single JWK, which belongs in `{"keys": [...]}`. |
-| `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions. `--key-set-checks lenient` reports each as a warning instead. |
+| `key_set_rejected` | With `--key-set-checks strict`, the default, the key set has problems: a member RFC 7517 §5 says to ignore, a member with private parameters, one `kid` on two different keys of one key type, or a member holding a weak key. The message names each problem by its members' positions; with more than 10, it says how many there are and lists the first 10. `--key-set-checks lenient` reports them as warnings instead. |
 | `algorithms_invalid` | `--algorithms` names something it cannot allow: a name that is not one of IANA's JWS algorithms (names are case-sensitive, and for one in another case the message gives the registered name), `none`, which is never allowed, or an empty name, such as one between two commas. The message names each, and lists the names that may be allowed, with the date vcrd read IANA's registry. When the names came from the environment or the configuration file, the message says which. |
 
 The key set and `--algorithms` are read by verify alone; inspect ignores them, as it

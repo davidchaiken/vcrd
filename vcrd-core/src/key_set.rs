@@ -2,6 +2,7 @@
 //! the caller-supplied key is chosen (ARCHITECTURE §8; DEVELOPMENT-PLAN.md, milestone 2,
 //! decided 2026-11-18 and 2026-11-24).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use base64::Engine as _;
@@ -18,15 +19,15 @@ use crate::redact::ClaimValue;
 use crate::registry::KeyType;
 use crate::report::{Origin, Phase};
 
-/// A JWK Set the caller supplies (RFC 7517 §5): the members vcrd keeps, and those RFC
-/// 7517 §5 says to ignore. A set, unordered: `index` only names a member, by its position
-/// in the file. Its `Debug` shows no key material.
+/// A JWK Set the caller supplies (RFC 7517 §5): the members vcrd uses, and the problems
+/// found in it. A set, unordered: `index` only names a member, by its position in the file.
+/// Its `Debug` shows no key material.
 #[derive(Clone, Default)]
 pub struct KeySet {
+    /// Without those RFC 7517 §5 says to ignore, and those holding weak keys.
     pub(crate) members: Vec<KeySetMember>,
-    pub(crate) ignored: Vec<IgnoredMember>,
-    /// The members holding weak keys, which are not used.
-    pub(crate) weak: Vec<WeakMember>,
+    /// With [`KeySetChecks::Strict`], none: a set with any is rejected.
+    problems: Problems,
     pub(crate) checks: KeySetChecks,
     /// Where the set came from, when the access mode says.
     origin: Option<Origin>,
@@ -92,14 +93,27 @@ pub enum KeySetProblem {
     },
 }
 
-/// A member holding a weak key, set aside (DEVELOPMENT-PLAN.md, milestone 2, decided
-/// 2026-11-29).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WeakMember {
-    /// Its position in `keys`, from 0.
-    pub index: usize,
-    pub kid: Option<String>,
-    pub criterion: WeakKeyCriterion,
+/// The problems found in a key set, by kind. Each is counted as it is found, and only the
+/// first of its kind are kept, so that a set with many takes little more memory than one
+/// with few (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-28).
+#[derive(Clone, Debug, Default)]
+struct Problems {
+    /// The members RFC 7517 §5 says to ignore.
+    ignored: Counted,
+    /// The members with private parameters (decided 2026-11-24).
+    private: Counted,
+    /// Each `kid` on two or more different keys of one key type (decided 2026-11-24).
+    kids: Counted,
+    /// The members holding weak keys, which are not used (decided 2026-11-29).
+    weak: Counted,
+}
+
+/// The problems of one kind: how many there are, and the first of them, each with the
+/// position in `keys` of its first member, in the order of those positions.
+#[derive(Clone, Debug, Default)]
+struct Counted {
+    total: usize,
+    first: Vec<(usize, KeySetProblem)>,
 }
 
 /// One member vcrd keeps: a JWK, with the parameters that constrain its use (RFC 7517
@@ -129,16 +143,6 @@ pub(crate) enum MemberKey {
     Symmetric { k: ClaimValue, key: SymmetricKey },
 }
 
-/// A member RFC 7517 §5 says to ignore, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct IgnoredMember {
-    /// Its position in `keys`, from 0.
-    pub index: usize,
-    /// Its `kid`, when that is a string.
-    pub kid: Option<String>,
-    pub problem: KeySetMemberProblem,
-}
-
 /// Why bytes are not a key set vcrd can use: a caller error (ARCHITECTURE §6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeySetError {
@@ -150,9 +154,13 @@ pub enum KeySetError {
     NotJson { message: String },
     /// JSON, but not a JWK Set.
     NotJwkSet(NotJwkSet),
-    /// A JWK Set with problems, which [`KeySetChecks::Strict`] rejects: each, by the
-    /// position of its first member.
-    Rejected { problems: Vec<KeySetProblem> },
+    /// A JWK Set with problems, which [`KeySetChecks::Strict`] rejects: how many, and the
+    /// first of them by the position of each one's first member, at most
+    /// `Limits::max_examples`.
+    Rejected {
+        total: usize,
+        problems: Vec<KeySetProblem>,
+    },
 }
 
 /// What was found in place of a JWK Set (RFC 7517 §5).
@@ -173,8 +181,8 @@ pub enum NotJwkSet {
 impl KeySet {
     /// Reads a JWK Set, its size and depth checked against `limits` before it is
     /// parsed (ARCHITECTURE §4). With [`KeySetChecks::Strict`], a set with problems is
-    /// rejected; with lenient, a member RFC 7517 §5 says to ignore is kept aside, and each
-    /// problem is reported as a warning.
+    /// rejected; with lenient, the set is used without the members RFC 7517 §5 says to
+    /// ignore and those holding weak keys, and the problems are reported as warnings.
     pub fn parse(
         bytes: &[u8],
         limits: &Limits,
@@ -186,7 +194,7 @@ impl KeySet {
                 found: bytes.len(),
             });
         }
-        let depth = json::nesting_depth(bytes);
+        let depth = json::extent(bytes).depth;
         if depth > limits.max_depth {
             return Err(KeySetError::TooDeep {
                 limit: limits.max_depth,
@@ -226,23 +234,38 @@ impl KeySet {
             ..KeySet::default()
         };
         for (index, item) in items.iter().enumerate() {
-            match member(index, item, limits) {
-                Ok(member) => match member.weakness() {
-                    Some(criterion) => set.weak.push(WeakMember {
+            let member = match member(index, item, limits) {
+                Ok(member) => member,
+                Err(problem) => {
+                    set.problems.ignored.add(limits, index, || problem);
+                    continue;
+                }
+            };
+            if let Some(criterion) = member.weakness() {
+                let kid = member.kid;
+                set.problems
+                    .weak
+                    .add(limits, index, || KeySetProblem::WeakKey {
                         index,
-                        kid: member.kid,
+                        kid,
                         criterion,
-                    }),
-                    None => set.members.push(member),
-                },
-                Err(ignored) => set.ignored.push(ignored),
+                    });
+                continue;
             }
+            if !member.private_parameters.is_empty() {
+                set.problems
+                    .private
+                    .add(limits, index, || KeySetProblem::PrivateParameters {
+                        index,
+                        kid: member.kid.clone(),
+                        parameters: member.private_parameters.clone(),
+                    });
+            }
+            set.members.push(member);
         }
-        if checks == KeySetChecks::Strict {
-            let problems = set.problems();
-            if !problems.is_empty() {
-                return Err(KeySetError::Rejected { problems });
-            }
+        set.problems.kids = kids_repeated(&set.members, limits);
+        if checks == KeySetChecks::Strict && set.problems.total() > 0 {
+            return Err(set.problems.rejection(limits));
         }
         Ok(set)
     }
@@ -263,243 +286,207 @@ impl KeySet {
         }
     }
 
-    /// The problems found in the set itself, by the position of each one's first member:
-    /// each member RFC 7517 §5 says to ignore, each with private parameters, each `kid` on
-    /// two or more different keys of one key type (DEVELOPMENT-PLAN.md, milestone 2,
-    /// decided 2026-11-24), and each member holding a weak key (decided 2026-11-29).
-    fn problems(&self) -> Vec<KeySetProblem> {
-        let ignored = self.ignored.iter().map(|ignored| {
-            (
-                ignored.index,
-                KeySetProblem::MemberIgnored {
-                    index: ignored.index,
-                    kid: ignored.kid.clone(),
-                    problem: ignored.problem.clone(),
-                },
+    /// The warnings about the set itself, one for each kind, by the position of the first
+    /// member each names, attributed to caller policy, the set being the caller's: with
+    /// lenient checks, the problems, which strict checks reject; with either, the keys that
+    /// two or more members hold (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-18 and
+    /// 2026-11-24). `limits` bounds the examples of repeated keys; those of a problem were
+    /// bounded when the set was read.
+    pub(crate) fn findings(&self, limits: &Limits) -> Vec<Finding> {
+        let warning = |total, examples| {
+            Finding::counted(
+                Phase::Verify,
+                Attribution::Policy,
+                Severity::Warning,
+                total,
+                examples,
             )
-        });
-        let private = self
-            .members
-            .iter()
-            .filter(|member| !member.private_parameters.is_empty())
-            .map(|member| {
-                (
-                    member.index,
-                    KeySetProblem::PrivateParameters {
-                        index: member.index,
-                        kid: member.kid.clone(),
-                        parameters: member.private_parameters.clone(),
-                    },
-                )
-            });
-        let weak = self.weak.iter().map(|weak| {
-            (
-                weak.index,
-                KeySetProblem::WeakKey {
-                    index: weak.index,
-                    kid: weak.kid.clone(),
-                    criterion: weak.criterion,
-                },
-            )
-        });
-        let mut problems: Vec<(usize, KeySetProblem)> = ignored
-            .chain(private)
-            .chain(self.kids_repeated())
-            .chain(weak)
-            .collect();
-        problems.sort_by_key(|(index, _)| *index);
-        problems.into_iter().map(|(_, problem)| problem).collect()
-    }
-
-    /// Each `kid` that two or more different keys of one key type share, from its first
-    /// member (RFC 7517 §4.5). Members that share a `kid` and differ in key type are
-    /// alternatives, and members with one key repeat it, not the `kid`.
-    ///
-    /// Quadratic in the members, which `Limits::max_key_set_bytes` bounds
-    /// (DEVELOPMENT-PLAN.md, milestone 3, noted 2026-11-24).
-    fn kids_repeated(&self) -> Vec<(usize, KeySetProblem)> {
-        let mut repeated = Vec::new();
-        for (position, member) in self.members.iter().enumerate() {
-            let Some(kid) = &member.kid else {
-                continue;
-            };
-            let key_type = member.key_type();
-            let alike = |m: &&KeySetMember| m.kid.as_ref() == Some(kid) && m.key_type() == key_type;
-            if self.members.iter().take(position).any(|m| alike(&m)) {
-                continue;
-            }
-            let group: Vec<&KeySetMember> = self.members.iter().filter(alike).collect();
-            if group.iter().any(|m| !m.same_key(member)) {
-                repeated.push((
-                    member.index,
-                    KeySetProblem::KidRepeated {
-                        kid: kid.clone(),
-                        kty: key_type.kty.to_owned(),
-                        crv: key_type.crv.map(str::to_owned),
-                        members: group.iter().map(|m| m.index).collect(),
-                    },
-                ));
+        };
+        let mut findings: Vec<(usize, Finding)> = Vec::new();
+        for kind in self.problems.kinds() {
+            let examples = kind.first.iter().map(|(_, p)| p.detail()).collect();
+            if let (Some((first, _)), Some(finding)) =
+                (kind.first.first(), warning(kind.total, examples))
+            {
+                findings.push((*first, finding));
             }
         }
-        repeated
+        let mut repeated = self.public_keys_repeated();
+        repeated.extend(self.hmac_keys_repeated());
+        repeated.sort_by_key(|key| key.holders.first().copied());
+        let named = repeated.iter().take(limits.max_examples.max(1));
+        let examples = named.map(|key| self.repeated_detail(key)).collect();
+        if let (Some(first), Some(finding)) = (
+            repeated.first().and_then(|key| self.holders(key).next()),
+            warning(repeated.len(), examples),
+        ) {
+            findings.push((first.index, finding));
+        }
+        findings.sort_by_key(|(first, _)| *first);
+        findings.into_iter().map(|(_, finding)| finding).collect()
     }
 
-    /// The warnings about the set itself, by the position of each one's first member,
-    /// attributed to caller policy, the set being the caller's: with lenient checks, each
-    /// problem, which strict checks reject; with either, each key in two or more members
-    /// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-18 and 2026-11-24).
-    pub(crate) fn findings(&self) -> Vec<Finding> {
-        let problems = match self.checks {
-            KeySetChecks::Strict => Vec::new(),
-            KeySetChecks::Lenient => self.problems(),
-        };
-        let mut details: Vec<(usize, FindingDetail)> = problems
+    /// Each public key that two or more members hold, by thumbprint, in the order of the
+    /// first member holding each.
+    fn public_keys_repeated(&self) -> Vec<RepeatedKey> {
+        let thumbprints = self.members.iter().enumerate().filter_map(|(p, m)| {
+            let MemberKey::Public(jwk) = &m.key else {
+                return None;
+            };
+            Some((p, jwk.thumbprint.as_str()))
+        });
+        repeated_positions(thumbprints)
             .into_iter()
-            .map(|problem| match problem {
-                KeySetProblem::MemberIgnored {
-                    index,
-                    kid,
-                    problem,
-                } => (
-                    index,
-                    FindingDetail::KeySetMemberIgnored {
-                        index,
-                        kid,
-                        problem,
-                    },
-                ),
-                KeySetProblem::PrivateParameters {
-                    index,
-                    kid,
-                    parameters,
-                } => (
-                    index,
-                    FindingDetail::KeySetPrivateKey {
-                        index,
-                        kid,
-                        parameters,
-                    },
-                ),
-                KeySetProblem::KidRepeated {
-                    kid,
-                    kty,
-                    crv,
-                    members,
-                } => (
-                    members.first().copied().unwrap_or_default(),
-                    FindingDetail::KeySetKidRepeated {
-                        kid,
-                        kty,
-                        crv,
-                        members: members.into(),
-                    },
-                ),
-                KeySetProblem::WeakKey {
-                    index,
-                    kid,
-                    criterion,
-                } => (
-                    index,
-                    FindingDetail::KeySetWeakKey {
-                        index,
-                        kid,
-                        criterion,
-                    },
-                ),
-            })
-            .collect();
-        details.extend(self.public_keys_repeated());
-        details.extend(self.hmac_keys_repeated());
-        details.sort_by_key(|(index, _)| *index);
-        details
-            .into_iter()
-            .map(|(_, detail)| {
-                Finding::new(
-                    Phase::Verify,
-                    Attribution::Policy,
-                    Severity::Warning,
-                    detail,
-                )
-            })
-            .collect()
-    }
-
-    /// Each public key that two or more members hold, by thumbprint, from its first member.
-    /// Quadratic in the members, through [`repeated_positions`].
-    fn public_keys_repeated(&self) -> Vec<(usize, FindingDetail)> {
-        let public: Vec<(&KeySetMember, &str)> = self
-            .members
-            .iter()
-            .filter_map(|m| match &m.key {
-                MemberKey::Public(jwk) => Some((m, jwk.thumbprint.as_str())),
-                MemberKey::Symmetric { .. } => None,
-            })
-            .collect();
-        let thumbprints: Vec<&str> = public.iter().map(|&(_, thumbprint)| thumbprint).collect();
-        repeated_positions(&thumbprints)
-            .into_iter()
-            .filter_map(|group| {
-                let &(first, thumbprint) = public.get(*group.first()?)?;
-                let members = group
-                    .iter()
-                    .filter_map(|&p| public.get(p))
-                    .map(|(m, _)| m.reference())
-                    .collect();
-                let detail = FindingDetail::KeySetKeyRepeated {
-                    thumbprint: Some(thumbprint.to_owned()),
-                    members,
-                    algorithms: None,
-                };
-                Some((first.index, detail))
+            .map(|holders| RepeatedKey {
+                holders,
+                algorithms: None,
             })
             .collect()
     }
 
     /// Each set of `oct` members that hold one key under some HMAC algorithm, with the
-    /// algorithms under which they do, from its first member: HMAC makes different `k` one
-    /// key when their block keys are equal (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone 2,
-    /// decided 2026-12-04). Members with the same `k` hold one key under every HMAC
-    /// algorithm. Quadratic in the members, through [`repeated_positions`].
-    fn hmac_keys_repeated(&self) -> Vec<(usize, FindingDetail)> {
-        let symmetric: Vec<(&KeySetMember, &SymmetricKey)> = self
-            .members
-            .iter()
-            .filter_map(|m| match &m.key {
-                MemberKey::Symmetric { key, .. } => Some((m, key)),
-                MemberKey::Public(_) => None,
-            })
-            .collect();
-        // Each set of members, by position in `symmetric`, with its algorithms.
-        let mut groups: Vec<(Vec<usize>, Vec<&'static str>)> = Vec::new();
+    /// algorithms under which they do, in the order of each set's first member and then of
+    /// its first algorithm: HMAC makes different `k` one key when their block keys are equal
+    /// (RFC 2104 §2; DEVELOPMENT-PLAN.md, milestone 2, decided 2026-12-04). Members with the
+    /// same `k` hold one key under every HMAC algorithm.
+    fn hmac_keys_repeated(&self) -> Vec<RepeatedKey> {
+        // Each set of members, with where it was first found and its algorithms.
+        let mut sets: BTreeMap<Vec<usize>, (usize, Vec<&'static str>)> = BTreeMap::new();
         for algorithm in HMAC_ALGORITHMS {
-            let block_keys: Vec<Option<Vec<u8>>> = symmetric
-                .iter()
-                .map(|(_, key)| key.hmac_block_key(algorithm))
-                .collect();
-            for group in repeated_positions(&block_keys) {
-                match groups.iter_mut().find(|(earlier, _)| *earlier == group) {
-                    Some((_, algorithms)) => algorithms.push(algorithm),
-                    None => groups.push((group, vec![algorithm])),
-                }
+            let block_keys = self.members.iter().enumerate().filter_map(|(p, m)| {
+                let MemberKey::Symmetric { key, .. } = &m.key else {
+                    return None;
+                };
+                Some((p, key.hmac_block_key(algorithm)?))
+            });
+            for holders in repeated_positions(block_keys) {
+                let found = sets.len();
+                let (_, algorithms) = sets.entry(holders).or_insert((found, Vec::new()));
+                algorithms.push(algorithm);
             }
         }
-        groups
-            .into_iter()
-            .filter_map(|(group, algorithms)| {
-                let members: Vec<MemberRef> = group
-                    .iter()
-                    .filter_map(|&p| symmetric.get(p))
-                    .map(|(m, _)| m.reference())
-                    .collect();
-                let first = members.first()?.index;
-                let detail = FindingDetail::KeySetKeyRepeated {
-                    thumbprint: None,
-                    members,
-                    algorithms: Some(algorithms),
-                };
-                Some((first, detail))
+        let mut sets: Vec<_> = sets.into_iter().collect();
+        sets.sort_by_key(|(holders, (found, _))| (holders.first().copied(), *found));
+        sets.into_iter()
+            .map(|(holders, (_, algorithms))| RepeatedKey {
+                holders,
+                algorithms: Some(algorithms),
             })
             .collect()
+    }
+
+    /// The members holding a repeated key.
+    fn holders<'a>(&'a self, key: &'a RepeatedKey) -> impl Iterator<Item = &'a KeySetMember> {
+        key.holders.iter().filter_map(|&p| self.members.get(p))
+    }
+
+    /// A repeated key, as `verify.key_set_key_repeated` names it.
+    fn repeated_detail(&self, key: &RepeatedKey) -> FindingDetail {
+        let thumbprint = self.holders(key).next().and_then(|m| match &m.key {
+            MemberKey::Public(jwk) => Some(jwk.thumbprint.clone()),
+            MemberKey::Symmetric { .. } => None,
+        });
+        FindingDetail::KeySetKeyRepeated {
+            thumbprint,
+            members: self.holders(key).map(KeySetMember::reference).collect(),
+            algorithms: key.algorithms.clone(),
+        }
+    }
+}
+
+/// A key that two or more members hold.
+struct RepeatedKey {
+    /// The members' positions in [`KeySet::members`], in order.
+    holders: Vec<usize>,
+    /// For a symmetric key, the HMAC algorithms under which they hold one key.
+    algorithms: Option<Vec<&'static str>>,
+}
+
+impl Problems {
+    /// Each kind. Of two problems with the same first member, the one whose kind comes
+    /// first here is named first.
+    fn kinds(&self) -> [&Counted; 4] {
+        [&self.ignored, &self.private, &self.kids, &self.weak]
+    }
+
+    fn total(&self) -> usize {
+        self.kinds()
+            .iter()
+            .fold(0, |total, kind| total.saturating_add(kind.total))
+    }
+
+    /// The error for a set with these problems, under [`KeySetChecks::Strict`]. The first of
+    /// all the problems are among the first of each kind.
+    fn rejection(&self, limits: &Limits) -> KeySetError {
+        let mut first: Vec<&(usize, KeySetProblem)> =
+            self.kinds().iter().flat_map(|kind| &kind.first).collect();
+        first.sort_by_key(|(index, _)| *index);
+        KeySetError::Rejected {
+            total: self.total(),
+            problems: first
+                .into_iter()
+                .take(limits.max_examples)
+                .map(|(_, problem)| problem.clone())
+                .collect(),
+        }
+    }
+}
+
+impl Counted {
+    /// Counts a problem whose first member is at `index`, which is after those of the
+    /// problems already counted. Keeps it when fewer than `Limits::max_examples` are kept,
+    /// and always keeps the first, which a warning names even with no examples.
+    fn add(&mut self, limits: &Limits, index: usize, problem: impl FnOnce() -> KeySetProblem) {
+        self.total = self.total.saturating_add(1);
+        if self.first.is_empty() || self.first.len() < limits.max_examples {
+            self.first.push((index, problem()));
+        }
+    }
+}
+
+impl KeySetProblem {
+    /// The problem as a warning's detail, with [`KeySetChecks::Lenient`].
+    fn detail(&self) -> FindingDetail {
+        match self.clone() {
+            KeySetProblem::MemberIgnored {
+                index,
+                kid,
+                problem,
+            } => FindingDetail::KeySetMemberIgnored {
+                index,
+                kid,
+                problem,
+            },
+            KeySetProblem::PrivateParameters {
+                index,
+                kid,
+                parameters,
+            } => FindingDetail::KeySetPrivateKey {
+                index,
+                kid,
+                parameters,
+            },
+            KeySetProblem::KidRepeated {
+                kid,
+                kty,
+                crv,
+                members,
+            } => FindingDetail::KeySetKidRepeated {
+                kid,
+                kty,
+                crv,
+                members: members.into(),
+            },
+            KeySetProblem::WeakKey {
+                index,
+                kid,
+                criterion,
+            } => FindingDetail::KeySetWeakKey {
+                index,
+                kid,
+                criterion,
+            },
+        }
     }
 }
 
@@ -555,32 +542,56 @@ impl KeySetMember {
     }
 }
 
-/// The positions of the values that appear more than once in `values`: one group for
-/// each such value, in the order of its first appearance.
-///
-/// Quadratic in the values, each a member of the key set, which `Limits::max_key_set_bytes`
-/// bounds (DEVELOPMENT-PLAN.md, milestone 3, noted 2026-11-24).
-fn repeated_positions<T: PartialEq>(values: &[T]) -> Vec<Vec<usize>> {
-    let mut groups = Vec::new();
-    for (position, value) in values.iter().enumerate() {
-        if values.iter().take(position).any(|earlier| earlier == value) {
-            continue;
-        }
-        let group: Vec<usize> = (0..values.len())
-            .filter(|&p| values.get(p) == Some(value))
-            .collect();
-        if group.len() > 1 {
-            groups.push(group);
-        }
+/// Of values with their positions, in order, the positions of each value that appears more
+/// than once, in the order the values first appear. By map, as a key set may have thousands
+/// of members (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-26).
+fn repeated_positions<T: Ord>(values: impl Iterator<Item = (usize, T)>) -> Vec<Vec<usize>> {
+    let mut positions: BTreeMap<T, Vec<usize>> = BTreeMap::new();
+    for (position, value) in values {
+        positions.entry(value).or_default().push(position);
     }
-    groups
+    let mut repeated: Vec<Vec<usize>> = positions
+        .into_values()
+        .filter(|positions| positions.len() > 1)
+        .collect();
+    // Each position is one value's, so the first positions differ, and order the values.
+    repeated.sort_unstable();
+    repeated
 }
 
-/// One member of `keys`, or why RFC 7517 §5 says to ignore it. The member is a JWK,
-/// whose own JSON members RFC 7517 §4 calls parameters.
-fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, IgnoredMember> {
+/// Each `kid` that two or more different keys of one key type share, from its first member
+/// (RFC 7517 §4.5). Members that share a `kid` and differ in key type are alternatives, and
+/// members with one key repeat it, not the `kid`.
+fn kids_repeated(members: &[KeySetMember], limits: &Limits) -> Counted {
+    let kids = members.iter().enumerate();
+    let kids = kids.filter_map(|(p, m)| Some((p, (m.kid.as_deref()?, m.key_type()))));
+    let mut repeated = Counted::default();
+    for positions in repeated_positions(kids) {
+        let alike = || positions.iter().filter_map(|&p| members.get(p));
+        let Some(first) = alike().next() else {
+            continue;
+        };
+        if alike().all(|m| m.same_key(first)) {
+            continue;
+        }
+        repeated.add(limits, first.index, || {
+            let key_type = first.key_type();
+            KeySetProblem::KidRepeated {
+                kid: first.kid.clone().unwrap_or_default(),
+                kty: key_type.kty.to_owned(),
+                crv: key_type.crv.map(str::to_owned),
+                members: alike().map(|m| m.index).collect(),
+            }
+        });
+    }
+    repeated
+}
+
+/// One member of `keys`, or why RFC 7517 §5 says to ignore it, as a problem of the set's.
+/// The member is a JWK, whose own JSON members RFC 7517 §4 calls parameters.
+fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, KeySetProblem> {
     let kid_text = json.get("kid").and_then(Json::as_str).map(str::to_owned);
-    let ignored = |problem| IgnoredMember {
+    let ignored = |problem| KeySetProblem::MemberIgnored {
         index,
         kid: kid_text.clone(),
         problem,
@@ -589,14 +600,12 @@ fn member(index: usize, json: &Json, limits: &Limits) -> Result<KeySetMember, Ig
         return Err(ignored(KeySetMemberProblem::NotObject));
     };
     // RFC 7517 §4 lets a parser reject a JWK whose parameter names repeat.
-    if let Some(repeated) = parameters
-        .iter()
-        .enumerate()
-        .find(|(i, p)| parameters.iter().skip(i + 1).any(|q| q.name == p.name))
-        .map(|(_, p)| p.name.clone())
-    {
+    let names = parameters.iter().enumerate();
+    let repeated = repeated_positions(names.map(|(p, parameter)| (p, parameter.name.as_str())));
+    let first = repeated.first().and_then(|positions| positions.first());
+    if let Some(parameter) = first.and_then(|&p| parameters.get(p)) {
         return Err(ignored(KeySetMemberProblem::ParameterRepeated {
-            parameter: repeated,
+            parameter: parameter.name.clone(),
         }));
     }
     let string = |parameter: &'static str| match json.get(parameter) {
@@ -700,8 +709,7 @@ impl fmt::Debug for KeySet {
             .field("origin", &self.origin)
             .field("bytes", &self.bytes)
             .field("members", &self.members.len())
-            .field("ignored", &self.ignored)
-            .field("weak", &self.weak)
+            .field("problems", &self.problems)
             .finish()
     }
 }
@@ -718,8 +726,13 @@ impl fmt::Display for KeySetError {
             ),
             KeySetError::NotJson { message } => write!(f, "not JSON: {message}"),
             KeySetError::NotJwkSet(found) => write!(f, "{found}"),
-            KeySetError::Rejected { problems } => {
-                write!(f, "rejected by --key-set-checks strict: ")?;
+            KeySetError::Rejected { total, problems } => {
+                write!(f, "rejected by --key-set-checks strict")?;
+                let listed = problems.len();
+                if listed < *total {
+                    write!(f, ", {total} problems, the first {listed} of them")?;
+                }
+                write!(f, ": ")?;
                 for (i, problem) in problems.iter().enumerate() {
                     if i > 0 {
                         write!(f, "; ")?;
@@ -840,6 +853,61 @@ impl fmt::Display for NotJwkSet {
     }
 }
 
+/// Random key sets for tests, as JSON.
+#[cfg(test)]
+pub(crate) mod test_sets {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
+
+    /// The Ed25519 public key of a private key that is `seed` repeated.
+    pub(crate) fn ed25519(seed: u8) -> [u8; 32] {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        key.verifying_key().to_bytes()
+    }
+
+    /// A key set of up to 15 members whose keys are a few, so that keys repeat: [`ed25519`]
+    /// with 1 to 3, and `oct` keys that HMAC makes one under some algorithms only. Half the
+    /// sets have a `kid` on some members, private parameters, weak keys and members RFC 7517
+    /// §5 says to ignore; the others have no problems.
+    pub(crate) fn random_set() -> impl Strategy<Value = String> {
+        any::<bool>()
+            .prop_flat_map(|clean| prop::collection::vec(random_member(clean), 0..16))
+            .prop_map(|members| format!(r#"{{"keys": [{}]}}"#, members.join(", ")))
+    }
+
+    fn random_member(clean: bool) -> impl Strategy<Value = String> {
+        // HMAC makes `long` one key with `appended` under the longer blocks, and with
+        // `digest` under the shorter: two sets of members that may have the same first.
+        let long = [0x61u8; 100];
+        let appended = [&long[..], &[0]].concat();
+        let digest = Sha256::digest(long);
+        let encoded = |octets: &[u8]| URL_SAFE_NO_PAD.encode(octets);
+        let okp = |x: &[u8]| format!(r#""kty": "OKP", "crv": "Ed25519", "x": "{}""#, encoded(x));
+        let mut keys: Vec<String> = [&long[..], &appended, &digest, b"", &[0], b"another"]
+            .iter()
+            .map(|octets| format!(r#""kty": "oct", "k": "{}""#, encoded(octets)))
+            .collect();
+        keys.extend((1..=3).map(|seed| okp(&ed25519(seed))));
+        // A key vcrd cannot use.
+        keys.push(r#""kty": "OKP", "crv": "Ed448", "x": "AA""#.to_owned());
+        let mut kids = vec![""];
+        if !clean {
+            let private: Vec<String> = keys.iter().map(|k| format!(r#"{k}, "d": 0"#)).collect();
+            keys.extend(private);
+            let mut identity = [0u8; 32];
+            identity[0] = 1;
+            keys.push(okp(&identity));
+            keys.push(r#""kty": "unknown""#.to_owned());
+            keys.push(r#""kty": "oct""#.to_owned());
+            kids.extend([r#", "kid": "a""#, r#", "kid": "b""#]);
+        }
+        let (keys, kids) = (prop::sample::select(keys), prop::sample::select(kids));
+        (keys, kids).prop_map(|(key, kid)| format!("{{{key}{kid}}}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,6 +921,12 @@ mod tests {
         KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Lenient)
     }
 
+    /// The problems of one kind, when all of them were kept.
+    fn all(kind: &Counted) -> Vec<KeySetProblem> {
+        assert_eq!(kind.total, kind.first.len(), "more than the examples");
+        kind.first.iter().map(|(_, p)| p.clone()).collect()
+    }
+
     fn not_jwk_set(found: NotJwkSet) -> Result<(), KeySetError> {
         Err(KeySetError::NotJwkSet(found))
     }
@@ -862,7 +936,7 @@ mod tests {
     #[test]
     fn a_jwk_set_is_read_and_anything_else_is_named() {
         let empty = parse(r#"{"keys": []}"#).unwrap();
-        assert!(empty.members.is_empty() && empty.ignored.is_empty());
+        assert!(empty.members.is_empty() && empty.problems.total() == 0);
         for (text, expected) in [
             ("[]", not_jwk_set(NotJwkSet::NotObject { found: "array" })),
             (
@@ -931,8 +1005,8 @@ mod tests {
     }
 
     /// RFC 7517 §5: a member with a key type vcrd does not know, a required parameter
-    /// missing, or a value out of range is ignored, and the set is still read. Each is
-    /// kept aside with why, by its position in `keys`.
+    /// missing, or a value out of range is ignored, and the set is still read. Each is a
+    /// problem that says why, by its position in `keys`.
     #[test]
     fn an_ignored_member_says_why_and_the_rest_are_kept() {
         let text = format!(
@@ -952,14 +1026,14 @@ mod tests {
             ]}}"#
         );
         let set = parse(&text).unwrap();
-        let ignored = |index, kid: Option<&str>, problem| IgnoredMember {
+        let ignored = |index, kid: Option<&str>, problem| KeySetProblem::MemberIgnored {
             index,
             kid: kid.map(str::to_owned),
             problem,
         };
         use KeySetMemberProblem::*;
         assert_eq!(
-            set.ignored,
+            all(&set.problems.ignored),
             [
                 ignored(0, None, NotObject),
                 ignored(1, None, ParameterMissing { parameter: "x" }),
@@ -1023,8 +1097,8 @@ mod tests {
         assert!(oct.private_parameters.is_empty());
         assert_eq!(private.private_parameters, ["d"]);
         assert_eq!(
-            set.ignored,
-            [IgnoredMember {
+            all(&set.problems.ignored),
+            [KeySetProblem::MemberIgnored {
                 index: 2,
                 kid: None,
                 problem: KeySetMemberProblem::ParameterMissing { parameter: "k" },
@@ -1058,7 +1132,14 @@ mod tests {
         let set = parse(&format!(r#"{{"keys": [{}]}}"#, members.join(", "))).unwrap();
         for (index, (k, expected)) in cases.iter().enumerate() {
             let kept = set.members.iter().find(|m| m.index == index);
-            let ignored = set.ignored.iter().find(|m| m.index == index);
+            let ignored = all(&set.problems.ignored)
+                .into_iter()
+                .find_map(|p| match p {
+                    KeySetProblem::MemberIgnored {
+                        index: i, problem, ..
+                    } => (i == index).then_some(problem),
+                    other => panic!("{other:?}"),
+                });
             match expected {
                 Some(octets) => {
                     let Some(MemberKey::Symmetric { key, .. }) = kept.map(|m| &m.key) else {
@@ -1070,11 +1151,7 @@ mod tests {
                 }
                 None => {
                     assert!(kept.is_none(), "{k:?}: {set:?}");
-                    assert_eq!(
-                        ignored.map(|m| &m.problem),
-                        Some(&KeySetMemberProblem::KeyInvalid),
-                        "{k:?}"
-                    );
+                    assert_eq!(ignored, Some(KeySetMemberProblem::KeyInvalid), "{k:?}");
                 }
             }
         }
@@ -1128,9 +1205,10 @@ mod tests {
         members.extend([public.clone(), public]);
         let set = parse(&format!(r#"{{"keys": [{}]}}"#, members.join(", "))).unwrap();
         let named: Vec<(Vec<usize>, Option<Vec<&str>>)> = set
-            .findings()
+            .findings(&Limits::default())
             .iter()
-            .map(|finding| match &finding.detail {
+            .flat_map(Finding::examples)
+            .map(|detail| match detail {
                 FindingDetail::KeySetKeyRepeated {
                     members,
                     algorithms,
@@ -1177,7 +1255,7 @@ mod tests {
         let used: Vec<usize> = set.members.iter().map(|m| m.index).collect();
         assert_eq!(used, [1], "the weak member is not used");
         let findings: Vec<_> = set
-            .findings()
+            .findings(&Limits::default())
             .iter()
             .map(|f| (f.code, f.attribution, f.severity))
             .collect();
@@ -1190,10 +1268,10 @@ mod tests {
             )]
         );
         let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
-        let Err(KeySetError::Rejected { problems }) = strict else {
+        let Err(KeySetError::Rejected { total, problems }) = strict else {
             panic!("{strict:?}")
         };
-        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!((total, problems.len()), (1, 1), "{problems:?}");
     }
 
     /// An RSA member: one whose modulus is shorter than 2048 bits holds a weak key, as any
@@ -1220,8 +1298,8 @@ mod tests {
         let used: Vec<usize> = set.members.iter().map(|m| m.index).collect();
         assert_eq!(used, [1, 2]);
         assert_eq!(
-            set.weak,
-            [WeakMember {
+            all(&set.problems.weak),
+            [KeySetProblem::WeakKey {
                 index: 0,
                 kid: Some("short".to_owned()),
                 criterion: WeakKeyCriterion::ModulusTooShort {
@@ -1231,8 +1309,8 @@ mod tests {
             }]
         );
         assert_eq!(
-            set.ignored,
-            [IgnoredMember {
+            all(&set.problems.ignored),
+            [KeySetProblem::MemberIgnored {
                 index: 3,
                 kid: Some("long".to_owned()),
                 problem: KeySetMemberProblem::ModulusTooLarge {
@@ -1242,7 +1320,7 @@ mod tests {
             }]
         );
         let findings: Vec<_> = set
-            .findings()
+            .findings(&Limits::default())
             .iter()
             .map(|f| (f.code, f.attribution, f.severity))
             .collect();
@@ -1262,10 +1340,228 @@ mod tests {
             ]
         );
         let strict = KeySet::parse(text.as_bytes(), &Limits::default(), KeySetChecks::Strict);
-        let Err(KeySetError::Rejected { problems }) = strict else {
+        let Err(KeySetError::Rejected { total, problems }) = strict else {
             panic!("{strict:?}")
         };
-        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!((total, problems.len()), (2, 2), "{problems:?}");
+    }
+
+    /// A set with more problems than `Limits::max_examples` is rejected with how many it
+    /// has and the first of them, in the message too; with as many, all are named and
+    /// there is nothing to count.
+    #[test]
+    fn a_rejected_set_counts_its_problems_and_names_the_first() {
+        let max_examples = 2;
+        let limits = Limits {
+            max_examples,
+            ..Limits::default()
+        };
+        let rejected = |members: usize| {
+            let text = format!(r#"{{"keys": [{}]}}"#, vec!["{}"; members].join(", "));
+            KeySet::parse(text.as_bytes(), &limits, KeySetChecks::Strict).unwrap_err()
+        };
+        let why = |index| format!("member {index} is one RFC 7517 §5 says to ignore (no kty)");
+        let over = rejected(max_examples + 1);
+        assert!(
+            matches!(&over, KeySetError::Rejected { total: 3, problems } if problems.len() == 2),
+            "{over:?}"
+        );
+        assert_eq!(
+            over.to_string(),
+            format!(
+                "rejected by --key-set-checks strict, 3 problems, the first 2 of them: {}; {}",
+                why(0),
+                why(1)
+            )
+        );
+        assert_eq!(
+            rejected(max_examples).to_string(),
+            format!(
+                "rejected by --key-set-checks strict: {}; {}",
+                why(0),
+                why(1)
+            )
+        );
+    }
+
+    /// The positions of the items alike, for each item like a later one and no earlier one: a
+    /// search of every pair, which the maps replaced (DEVELOPMENT-PLAN.md, milestone 3,
+    /// decided 2026-12-26).
+    fn groups<T>(items: &[T], alike: impl Fn(&T, &T) -> bool) -> Vec<Vec<usize>> {
+        (0..items.len())
+            .filter(|&i| !items[..i].iter().any(|earlier| alike(earlier, &items[i])))
+            .map(|i| {
+                let like = (0..items.len()).filter(|&j| alike(&items[i], &items[j]));
+                like.collect::<Vec<usize>>()
+            })
+            .filter(|group| group.len() > 1)
+            .collect()
+    }
+
+    /// The members of a set that vcrd uses, and every problem in it with the position of its
+    /// first member, the simple way: all collected, then sorted.
+    fn simply_read(text: &str) -> (Vec<KeySetMember>, Vec<(usize, KeySetProblem)>) {
+        let json = Json::parse(text.as_bytes()).unwrap();
+        let Some(Json::Array(items)) = json.get("keys") else {
+            panic!("{text}")
+        };
+        let (mut ignored, mut private, mut kids, mut weak) = (vec![], vec![], vec![], vec![]);
+        let mut members = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let member = match member(index, item, &Limits::default()) {
+                Ok(member) => member,
+                Err(problem) => {
+                    ignored.push((index, problem));
+                    continue;
+                }
+            };
+            let kid = member.kid.clone();
+            if let Some(criterion) = member.weakness() {
+                weak.push((
+                    index,
+                    KeySetProblem::WeakKey {
+                        index,
+                        kid,
+                        criterion,
+                    },
+                ));
+                continue;
+            }
+            if !member.private_parameters.is_empty() {
+                let parameters = member.private_parameters.clone();
+                private.push((
+                    index,
+                    KeySetProblem::PrivateParameters {
+                        index,
+                        kid,
+                        parameters,
+                    },
+                ));
+            }
+            members.push(member);
+        }
+        for group in groups(&members, |a, b| {
+            a.kid.is_some() && a.kid == b.kid && a.key_type() == b.key_type()
+        }) {
+            let group: Vec<&KeySetMember> = group.iter().map(|&p| &members[p]).collect();
+            if group.iter().any(|m| !m.same_key(group[0])) {
+                let key_type = group[0].key_type();
+                kids.push((
+                    group[0].index,
+                    KeySetProblem::KidRepeated {
+                        kid: group[0].kid.clone().unwrap(),
+                        kty: key_type.kty.to_owned(),
+                        crv: key_type.crv.map(str::to_owned),
+                        members: group.iter().map(|m| m.index).collect(),
+                    },
+                ));
+            }
+        }
+        let mut problems = [ignored, private, kids, weak].concat();
+        problems.sort_by_key(|(index, _)| *index);
+        (members, problems)
+    }
+
+    /// Each key that two or more members hold, with the position of its first member, the
+    /// simple way.
+    fn simply_repeated(members: &[KeySetMember]) -> Vec<(usize, FindingDetail)> {
+        let detail = |group: &[usize], algorithms| {
+            let first = &members[group[0]];
+            let thumbprint = match &first.key {
+                MemberKey::Public(jwk) => Some(jwk.thumbprint.clone()),
+                MemberKey::Symmetric { .. } => None,
+            };
+            let holders = group.iter().map(|&p| members[p].reference()).collect();
+            let detail = FindingDetail::KeySetKeyRepeated {
+                thumbprint,
+                members: holders,
+                algorithms,
+            };
+            (first.index, detail)
+        };
+        let public = groups(members, |a, b| match (&a.key, &b.key) {
+            (MemberKey::Public(a), MemberKey::Public(b)) => a.thumbprint == b.thumbprint,
+            _ => false,
+        });
+        let mut symmetric: Vec<(Vec<usize>, Vec<&'static str>)> = Vec::new();
+        for algorithm in HMAC_ALGORITHMS {
+            for group in groups(members, |a, b| match (&a.key, &b.key) {
+                (MemberKey::Symmetric { key: a, .. }, MemberKey::Symmetric { key: b, .. }) => {
+                    a.hmac_block_key(algorithm) == b.hmac_block_key(algorithm)
+                }
+                _ => false,
+            }) {
+                match symmetric.iter_mut().find(|(earlier, _)| *earlier == group) {
+                    Some((_, algorithms)) => algorithms.push(algorithm),
+                    None => symmetric.push((group, vec![algorithm])),
+                }
+            }
+        }
+        let public = public.iter().map(|group| detail(group, None));
+        let symmetric = symmetric.iter().map(|(g, a)| detail(g, Some(a.clone())));
+        public.chain(symmetric).collect()
+    }
+
+    proptest::proptest! {
+        /// Problems counted as they are found, with the first of each kind kept, give what
+        /// collecting them all, sorting them and dropping the rest gives: with strict checks,
+        /// the total and the first problems; with lenient, and for a set strict checks
+        /// accept, the same findings in the same order. So do the keys two members hold.
+        #[test]
+        fn counting_problems_gives_what_collecting_them_all_does(
+            text in test_sets::random_set(),
+            max_examples in 0usize..5,
+        ) {
+            let limits = Limits { max_examples, ..Limits::default() };
+            let (members, problems) = simply_read(&text);
+            let simple = |problems: &[(usize, KeySetProblem)]| {
+                let mut details: Vec<(usize, FindingDetail)> =
+                    problems.iter().map(|(first, p)| (*first, p.detail())).collect();
+                details.extend(simply_repeated(&members));
+                details.sort_by_key(|(first, _)| *first);
+                let findings = details.into_iter().map(|(_, detail)| {
+                    Finding::new(Phase::Verify, Attribution::Policy, Severity::Warning, detail)
+                });
+                format!("{:?}", Finding::grouped(findings.collect(), max_examples))
+            };
+            let counted = |set: &KeySet| {
+                format!("{:?}", Finding::grouped(set.findings(&limits), max_examples))
+            };
+
+            let lenient = KeySet::parse(text.as_bytes(), &limits, KeySetChecks::Lenient).unwrap();
+            proptest::prop_assert_eq!(counted(&lenient), simple(&problems));
+
+            match KeySet::parse(text.as_bytes(), &limits, KeySetChecks::Strict) {
+                Ok(strict) => {
+                    proptest::prop_assert!(problems.is_empty(), "{:?}", problems);
+                    proptest::prop_assert_eq!(counted(&strict), simple(&[]));
+                }
+                Err(error) => {
+                    let total = problems.len();
+                    proptest::prop_assert!(total > 0, "{:?}", error);
+                    let problems = problems.into_iter().map(|(_, p)| p).take(max_examples).collect();
+                    proptest::prop_assert_eq!(error, KeySetError::Rejected { total, problems });
+                }
+            }
+        }
+
+        /// Of a JWK's parameters that repeat, the one named is the first in the JWK.
+        #[test]
+        fn the_repeated_parameter_named_is_the_first(
+            names in proptest::collection::vec(proptest::sample::select(vec!["a", "b", "c", "d", "e"]), 0..8),
+        ) {
+            let parameters: Vec<String> = names.iter().map(|n| format!(r#""{n}": 0"#)).collect();
+            let json = Json::parse(format!("{{{}}}", parameters.join(", ")).as_bytes()).unwrap();
+            let named = match member(0, &json, &Limits::default()) {
+                Err(KeySetProblem::MemberIgnored {
+                    problem: KeySetMemberProblem::ParameterRepeated { parameter },
+                    ..
+                }) => Some(parameter),
+                _ => None,
+            };
+            let first = (0..names.len()).find(|&i| names[i + 1..].contains(&names[i]));
+            proptest::prop_assert_eq!(named.as_deref(), first.map(|i| names[i]));
+        }
     }
 
     /// The caller's secrets stay out of debug output, as the credential's claims do

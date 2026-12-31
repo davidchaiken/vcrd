@@ -10,10 +10,11 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use helpers::{
-    Setting, Value, after_valid_until, check, config_home, passed, strings, with_key_set,
+    LIMITS_TABLE, SETTINGS_TABLE, Setting, Value, accepted_keys, after_valid_until, check,
+    config_home, guide, limit, passed, rows, strings, with_key_set, written,
 };
 use serde_json::Value as Json;
-use support::{EXAMPLE, NOW, config_file, fixture, json, shape, vcrd};
+use support::{EXAMPLE, NOW, config_file, fixture, json, shape, vcrd, without_configuration};
 use vcrd_core::AlgorithmAllowlist;
 
 #[test]
@@ -202,6 +203,216 @@ fn algorithms() {
     });
 }
 
+/// The limits have no flag: each comes from `VCRD_LIMITS__` and its key in upper case, else
+/// from the file's `[limits]` table, else from its default. The low value stops the run, and
+/// the high one, like the default, does not.
+fn inspect_example() -> Vec<String> {
+    strings(&["inspect", EXAMPLE, "--now", NOW])
+}
+
+#[test]
+fn max_input_bytes() {
+    check(&limit(
+        "limits.max_input_bytes",
+        "100",
+        "1000000",
+        inspect_example,
+    ));
+}
+
+#[test]
+fn max_depth() {
+    // The example's payload nests three deep.
+    check(&limit("limits.max_depth", "2", "100", inspect_example));
+}
+
+#[test]
+fn max_values() {
+    check(&limit("limits.max_values", "3", "100000", inspect_example));
+}
+
+#[test]
+fn max_path_bytes() {
+    check(&limit(
+        "limits.max_path_bytes",
+        "5",
+        "100000",
+        inspect_example,
+    ));
+}
+
+#[test]
+fn max_key_set_bytes() {
+    check(&limit("limits.max_key_set_bytes", "10", "1000000", || {
+        with_key_set("alg-rs256")
+    }));
+}
+
+#[test]
+fn max_rsa_modulus_bits() {
+    // Its key set's one member holds a 2048-bit key, which strict checks reject the set for
+    // ignoring under the low limit.
+    check(&limit(
+        "limits.max_rsa_modulus_bits",
+        "1024",
+        "16384",
+        || with_key_set("alg-rs256"),
+    ));
+}
+
+/// Here the low value lists one of the three members a lenient key set ignores, and the high
+/// one, like the default, all three.
+#[test]
+fn max_examples() {
+    let mut setting = limit("limits.max_examples", "1", "100", || {
+        let member = r#"{"kty": "XYZ"}"#;
+        let set = format!(r#"{{"keys": [{member}, {member}, {member}]}}"#);
+        let path = config_file("three-ignored.jwks.json", set);
+        let mut args = strings(&["verify", EXAMPLE, "--now", NOW, "--format", "json"]);
+        args.extend(strings(&["--key-set-checks", "lenient", "--key-set"]));
+        args.push(path.to_str().unwrap().to_owned());
+        args
+    });
+    setting.effect = |output| {
+        let out: Json = serde_json::from_slice(&output.stdout).unwrap();
+        let ignored = out["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "verify.key_set_member_ignored")
+            .unwrap();
+        usize::from(ignored["detail"]["examples"].as_array().unwrap().len() == 3)
+    };
+    check(&setting);
+}
+
+/// A limit's variable has two underscores between `LIMITS` and the key. With one, it does not
+/// correspond to a setting, and is ignored as any unknown `VCRD_` variable is;
+/// `configuration` lists it among those it ignored, so that a reader can tell.
+#[test]
+fn a_limits_variable_needs_two_underscores() {
+    let run = |variable: &str| {
+        let mut command = vcrd();
+        command
+            .args(with_key_set("alg-rs256"))
+            .args(["--format", "json", "--no-config"])
+            .env(variable, "10");
+        command.output().unwrap()
+    };
+    let two = run("VCRD_LIMITS__MAX_KEY_SET_BYTES");
+    let out: Json = serde_json::from_slice(&two.stdout).unwrap();
+    assert_eq!(out["error"]["code"], "key_set_too_large", "{out}");
+    assert_eq!(
+        out["configuration"]["values"]["limits.max_key_set_bytes"],
+        serde_json::json!({"value": 10, "source": "environment"}),
+        "{out}"
+    );
+    let one = run("VCRD_LIMITS_MAX_KEY_SET_BYTES");
+    assert_eq!(one.status.code(), Some(0));
+    let out: Json = serde_json::from_slice(&one.stdout).unwrap();
+    let values = out["configuration"]["values"].as_object().unwrap();
+    let keys: Vec<&String> = values.keys().collect();
+    assert_eq!(keys, ["format"], "{out}");
+    assert_eq!(
+        out["configuration"]["ignored"],
+        serde_json::json!([{"variable": "VCRD_LIMITS_MAX_KEY_SET_BYTES", "visibility": "masked"}]),
+        "{out}"
+    );
+}
+
+/// A `VCRD_` variable that does not correspond to a setting may hold anything, another
+/// program's secret included. The result lists it in every format, and shows its value
+/// only at `--unsafe=2`, the level that shows cryptographic secrets, which also adds it to
+/// `reveals` (DEVELOPMENT-PLAN.md, milestone 3, decided 2026-12-30).
+#[test]
+fn an_unknown_variables_value_is_shown_only_at_unsafe_2() {
+    const VARIABLE: &str = "VCRD_OTHER_TOKEN";
+    const SECRET: &str = "secret-of-another-program-7f3a";
+    for level in ["0", "1", "2"] {
+        for format in ["json", "text", "plain"] {
+            let output = vcrd()
+                .args(inspect_example())
+                .args(["--format", format, "--verbosity", "3"])
+                .arg(format!("--unsafe={level}"))
+                .env(VARIABLE, SECRET)
+                .output()
+                .unwrap();
+            let printed = [output.stdout, output.stderr].concat();
+            let printed = String::from_utf8_lossy(&printed);
+            let case = format!("{format}, --unsafe={level}:\n{printed}");
+            assert_eq!(printed.contains(SECRET), level == "2", "{case}");
+            assert!(printed.contains(VARIABLE), "{case}");
+        }
+    }
+    let out = json(
+        vcrd()
+            .args(inspect_example())
+            .arg("--unsafe=2")
+            .env(VARIABLE, SECRET),
+        0,
+    );
+    assert_eq!(
+        out["configuration"]["ignored"],
+        serde_json::json!([{"variable": VARIABLE, "visibility": "revealed", "value": SECRET}])
+    );
+    let reveal = serde_json::json!({
+        "path": VARIABLE,
+        "location": "configuration.ignored",
+        "visibility": "revealed",
+    });
+    let reveals = out["reveals"].as_array().unwrap();
+    assert!(reveals.contains(&reveal), "{out}");
+}
+
+/// In the file, a limit is under `[limits]`, or written with its dotted key, which TOML
+/// takes for the same thing; `configuration` names it by its dotted key either way.
+#[test]
+fn a_limit_in_the_file_is_under_limits() {
+    for (name, contents) in [
+        ("table", "[limits]\nmax_key_set_bytes = 10\n"),
+        ("dotted", "limits.max_key_set_bytes = 10\n"),
+    ] {
+        let path = config_file(&format!("limit-{name}.toml"), contents);
+        let out = json(
+            vcrd()
+                .args(with_key_set("alg-rs256"))
+                .arg("--config")
+                .arg(&path),
+            1,
+        );
+        assert_eq!(out["error"]["code"], "key_set_too_large", "{name}: {out}");
+        let limit = &out["configuration"]["values"]["limits.max_key_set_bytes"];
+        assert_eq!(limit["source"], "file", "{name}: {out}");
+    }
+}
+
+/// `max_depth` above `Limits::DEEPEST_PARSED` is a caller error, from either source, since
+/// the parser would refuse deeper JSON itself; at it, vcrd runs.
+#[test]
+fn max_depth_is_at_most_the_parsers_own_limit() {
+    let deepest = vcrd_core::Limits::DEEPEST_PARSED;
+    for (depth, expected) in [(deepest, 0), (deepest + 1, 1)] {
+        let file = config_file(
+            &format!("max-depth-{depth}.toml"),
+            format!("[limits]\nmax_depth = {depth}\n"),
+        );
+        let mut from_file = vcrd();
+        from_file.args(inspect_example()).arg("--config").arg(&file);
+        let mut from_variable = vcrd();
+        from_variable
+            .args(inspect_example())
+            .env("VCRD_LIMITS__MAX_DEPTH", depth.to_string());
+        for mut command in [from_file, from_variable] {
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{depth}");
+            if expected == 1 {
+                let message = format!("limits.max_depth must be at most {deepest}");
+                caller_error(&output, &message);
+            }
+        }
+    }
+}
+
 /// Of an opt-in and its `--no-` flag, the later on the command line decides.
 #[test]
 fn the_later_of_a_paired_flag_decides() {
@@ -386,17 +597,51 @@ fn a_variable_with_a_bad_value_is_a_caller_error() {
         ("VCRD_ALLOW_EMBEDDED_KEY", "maybe"),
         ("VCRD_ALLOW_KEY_OVERRIDE", "maybe"),
         ("VCRD_KEY_SET_CHECKS", "loose"),
+        ("VCRD_LIMITS__MAX_INPUT_BYTES", "-1"),
+        ("VCRD_LIMITS__MAX_EXAMPLES", "ten"),
     ] {
         let output = vcrd()
             .args(["inspect", EXAMPLE, "--now", NOW])
             .env(variable, value)
             .output()
             .unwrap();
-        caller_error(
-            &output,
-            &variable.trim_start_matches("VCRD_").to_lowercase(),
-        );
+        let key = variable.trim_start_matches("VCRD_").replace("__", ".");
+        caller_error(&output, &key.to_lowercase());
     }
+}
+
+/// A setting that counts takes a whole number in range and nothing else: not a float, which
+/// the `config` crate would round, nor a boolean, which it would make 1 or 0, nor a string.
+/// Each is a caller error naming the key, from a variable and from the file.
+#[test]
+fn a_count_takes_a_whole_number_and_nothing_else() {
+    let variable = |key: &str| format!("VCRD_{}", key.replace('.', "__").to_uppercase());
+    let file = |key: &str, value: &str| match key.split_once('.') {
+        Some((table, key)) => format!("[{table}]\n{key} = {value}\n"),
+        None => format!("{key} = {value}\n"),
+    };
+    let refused = |command: &mut assert_cmd::Command, key: &str| {
+        let output = command.args(inspect_example()).output().unwrap();
+        caller_error(&output, key);
+    };
+    for (key, value) in [
+        ("limits.max_input_bytes", "-3.14"),
+        ("limits.max_depth", "2.6"),
+        ("limits.max_values", "true"),
+        ("verbosity", "2.6"),
+        ("unsafe", "true"),
+        ("clock_skew", "1.5"),
+    ] {
+        refused(vcrd().env(variable(key), value), key);
+        let path = config_file(&format!("not-whole-{key}.toml"), file(key, value));
+        refused(vcrd().arg("--config").arg(&path), key);
+    }
+    // Spellings of a boolean that only a variable gives, and a string in the file.
+    refused(vcrd().env("VCRD_UNSAFE", "yes"), "unsafe");
+    let examples = "limits.max_examples";
+    refused(vcrd().env(variable(examples), "on"), examples);
+    let quoted = config_file("not-whole-quoted.toml", file("limits.max_depth", "\"64\""));
+    refused(vcrd().arg("--config").arg(&quoted), "limits.max_depth");
 }
 
 /// The `config` crate merges the sources before it reads any value, so a bad value that a
@@ -457,12 +702,16 @@ fn an_empty_variable_is_unset() {
 }
 
 /// A key in the file that is no setting is a caller error naming it, as an unknown flag
-/// is: a misspelling, a `--no-` flag's name, which only the command line takes, or a key
-/// that a variable of the same name would replace.
+/// is: a misspelling, a `--no-` flag's name, which only the command line takes, a key
+/// that a variable of the same name would replace, a limit outside `[limits]`, or one of
+/// core's limits that no code reads yet.
 #[test]
 fn an_unknown_key_in_the_file_is_a_caller_error() {
     for (key, contents) in [
         ("algoritms", "algoritms = [\"ES256\"]\n"),
+        ("limits.max_bites", "[limits]\nmax_bites = 10\n"),
+        ("max_depth", "max_depth = 10\n"),
+        ("limits.max_contained", "[limits]\nmax_contained = 10\n"),
         (
             "no_allow_embedded_key",
             "allow_embedded_key = true\nno_allow_embedded_key = true\n",
@@ -482,78 +731,148 @@ fn an_unknown_key_in_the_file_is_a_caller_error() {
         caller_error(&output, &format!("`{key}`"));
         caller_error(&output, path.to_str().unwrap());
     }
+    // `limits` itself must be a table.
+    let path = config_file("limits-not-a-table.toml", "limits = 10\n");
+    let output = vcrd()
+        .args(["verify", EXAMPLE, "--now", NOW, "--config"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    caller_error(&output, "`limits`");
+    caller_error(&output, "not a table");
 }
 
-/// docs/configuration.md's table of settings against vcrd: its keys are the ones the
-/// unknown-key error lists, each row's variable is its key's, and `--help` names each
-/// row's flag and variable. vcrd accepts its example file and uses each of its keys.
+/// docs/configuration.md's tables against vcrd. The keys of the settings and of the limits
+/// are the ones the unknown-key error lists, and each row's variable is its key's. `--help`
+/// names each setting's flag and variable, and says where the limits go and what their
+/// variables start with. Each limit's default is core's. vcrd accepts each example file,
+/// and reports each of its keys as set by the file.
 #[test]
 fn the_configuration_guide_agrees_with_vcrd() {
-    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/configuration.md");
-    let guide = std::fs::read_to_string(guide).unwrap();
-    // The text in backticks that starts each of a row's first three cells.
-    let rows: Vec<Vec<&str>> = guide
-        .lines()
-        .filter(|line| line.starts_with("| `--"))
-        .map(|line| {
-            line.split('|')
-                .skip(1)
-                .take(3)
-                .map(|cell| cell.split('`').nth(1).unwrap())
-                .collect()
-        })
-        .collect();
+    let guide = guide();
+    let settings = rows(&guide, SETTINGS_TABLE);
+    let limits = rows(&guide, LIMITS_TABLE);
 
-    let unknown = config_file("guide-unknown.toml", "no_such_key = 1\n");
-    let out = json(
-        vcrd().args(["inspect", EXAMPLE, "--config"]).arg(&unknown),
-        1,
-    );
-    let message = out["error"]["message"].as_str().unwrap();
-    let accepted: Vec<&str> = message
-        .split_once("the keys are ")
-        .unwrap()
-        .1
-        .split(", ")
-        .collect();
-    let mut documented: Vec<&str> = rows.iter().map(|row| row[2]).collect();
+    let limit_keys = limits.iter().map(|row| format!("limits.{}", row[0]));
+    let mut documented: Vec<String> = settings.iter().map(|row| row[2].to_owned()).collect();
+    documented.extend(limit_keys);
     documented.sort_unstable();
-    assert_eq!(documented, accepted);
+    assert_eq!(documented, accepted_keys());
 
     let help = vcrd().arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    for row in &rows {
+    for row in &settings {
         assert_eq!(row[1], format!("VCRD_{}", row[2].to_uppercase()));
         assert!(help.contains(row[0]) && help.contains(row[1]), "{row:?}");
     }
+    let limits_help = help.contains("[limits]") && help.contains("VCRD_LIMITS__");
+    assert!(limits_help, "{help}");
 
-    // The example file: vcrd accepts it, and reports each of its keys as set by the file.
-    // It asks for JSON itself, so no flag does.
-    let example = guide.split("```toml\n").nth(1).unwrap();
-    let example = example.split("```").next().unwrap();
-    let output = vcrd()
-        .args(["verify", EXAMPLE, "--now", NOW, "--config"])
-        .arg(config_file("guide-example.toml", example))
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let out: Json = serde_json::from_slice(&output.stdout).unwrap();
-    let reported: Vec<&String> = out["configuration"]["values"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(_, value)| value["source"] == "file")
-        .map(|(key, _)| key)
-        .collect();
-    let mut written: Vec<&str> = example
-        .lines()
-        .map(|line| line.split(" = ").next().unwrap())
-        .collect();
-    written.sort_unstable();
-    assert_eq!(reported, written);
+    let defaults = vcrd_core::Limits::default();
+    for row in &limits {
+        assert_eq!(row[1], format!("VCRD_LIMITS__{}", row[0].to_uppercase()));
+        let default = match row[0] {
+            "max_input_bytes" => defaults.max_input_bytes,
+            "max_depth" => defaults.max_depth,
+            "max_values" => defaults.max_values,
+            "max_path_bytes" => defaults.max_path_bytes,
+            "max_examples" => defaults.max_examples,
+            "max_key_set_bytes" => defaults.max_key_set_bytes,
+            "max_rsa_modulus_bits" => defaults.max_rsa_modulus_bits,
+            other => panic!("no limit {other}"),
+        };
+        let documented = row[3].split(' ').next().unwrap();
+        assert_eq!(documented, default.to_string(), "{row:?}");
+    }
+
+    // The example files. One that asks for no output format gets JSON from the flag, which
+    // would otherwise replace the file's.
+    for (i, example) in guide.split("```toml\n").skip(1).enumerate() {
+        let example = example.split("```").next().unwrap();
+        let mut command = vcrd();
+        command.args(["verify", EXAMPLE, "--now", NOW]);
+        if !example.lines().any(|line| line.starts_with("format = ")) {
+            command.args(["--format", "json"]);
+        }
+        let output = command
+            .arg("--config")
+            .arg(config_file(&format!("guide-example-{i}.toml"), example))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{example}");
+        let out: Json = serde_json::from_slice(&output.stdout).unwrap();
+        let reported: Vec<String> = out["configuration"]["values"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, value)| value["source"] == "file")
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut keys: Vec<String> = written(example).into_iter().map(|(key, _)| key).collect();
+        keys.sort_unstable();
+        assert_eq!(reported, keys, "{example}");
+    }
 }
 
-/// A `VCRD_` variable that names no setting is ignored: the environment is shared.
+/// docs/configuration.md's file of every setting: each key vcrd reads, at the default the
+/// guide's tables give, and commented out, so that it sets nothing. Uncommented, it changes
+/// no result.
+#[test]
+fn the_sample_file_has_every_key_at_its_default() {
+    const HEADING: &str = "### Every setting, at its default";
+    let guide = guide();
+    let (_, sample) = guide.split_once(HEADING).unwrap();
+    let sample = sample.split("```toml\n").nth(1).unwrap();
+    let sample = sample.split("```").next().unwrap();
+    assert_eq!(written(sample), [], "{sample}");
+    // Each line that sets a key, uncommented.
+    let uncommented: String = sample
+        .lines()
+        .map(|line| match line.strip_prefix("# ") {
+            Some(setting) if setting.contains(" = ") => format!("{setting}\n"),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+
+    let given = written(&uncommented);
+    let mut keys: Vec<&str> = given.iter().map(|(key, _)| key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, accepted_keys());
+
+    let settings = rows(&guide, SETTINGS_TABLE);
+    let limits = rows(&guide, LIMITS_TABLE);
+    let setting_defaults = settings.iter().map(|row| (row[2].to_owned(), row[4]));
+    let limit_defaults = limits.iter().map(|row| {
+        let default = row[3].split(' ').next().unwrap();
+        (format!("limits.{}", row[0]), default)
+    });
+    let defaults: std::collections::BTreeMap<String, &str> =
+        setting_defaults.chain(limit_defaults).collect();
+    for (key, value) in &given {
+        let value = value.trim_matches(['"', '[', ']']);
+        assert_eq!(Some(&value), defaults.get(key), "{key}");
+    }
+
+    let file = config_file("sample-uncommented.toml", &uncommented);
+    for args in [inspect_example(), with_key_set("alg-rs256")] {
+        let run = |config: &[&std::ffi::OsStr]| {
+            let mut command = vcrd();
+            command.args(&args).args(["--format", "json"]).args(config);
+            command.output().unwrap()
+        };
+        let with = run(&["--config".as_ref(), file.as_os_str()]);
+        let without = run(&["--no-config".as_ref()]);
+        assert_eq!(with.status.code(), without.status.code(), "{args:?}");
+        assert_eq!(
+            without_configuration(&with.stdout),
+            without_configuration(&without.stdout),
+            "{args:?}"
+        );
+    }
+}
+
+/// A `VCRD_` variable that does not correspond to a setting is ignored: the environment is
+/// shared.
 #[test]
 fn an_unknown_variable_is_ignored() {
     vcrd()
@@ -658,8 +977,9 @@ mod helpers {
     /// A setting, two of its values whose effects differ, and how a run shows which of
     /// the two took effect.
     pub struct Setting {
-        /// The flag's name without `--`. The variable is `VCRD_` and the name in upper
-        /// snake case, and the file's key is the name in snake case.
+        /// The flag's name without `--`, or for a limit `limits.` and its key. The variable
+        /// is `VCRD_` and the name in upper snake case, with `__` for the dot, and the file's
+        /// key is the name in snake case, under `[limits]` for a limit.
         pub key: &'static str,
         pub values: [Value; 2],
         /// The value whose effect the built-in default has.
@@ -672,11 +992,48 @@ mod helpers {
 
     impl Setting {
         fn variable(&self) -> String {
-            format!("VCRD_{}", self.key.replace('-', "_").to_uppercase())
+            let name = self.key.replace('.', "__").replace('-', "_");
+            format!("VCRD_{}", name.to_uppercase())
         }
 
-        fn file_key(&self) -> String {
-            self.key.replace('-', "_")
+        /// The file that gives the setting this value.
+        fn file(&self, toml: &str) -> String {
+            let key = self.key.replace('-', "_");
+            match key.split_once('.') {
+                Some((table, key)) => format!("[{table}]\n{key} = {toml}\n"),
+                None => format!("{key} = {toml}\n"),
+            }
+        }
+
+        /// The sources that can give it: a limit has no flag.
+        fn sources(&self) -> Vec<Source> {
+            let flagless = self.values.iter().all(|value| value.flag.is_empty());
+            let sources = SOURCES.into_iter();
+            sources
+                .filter(|source| !(flagless && matches!(source, Source::Flag)))
+                .collect()
+        }
+    }
+
+    /// A limit, `limits.` and its key, from the environment or the file alone: `low` stops
+    /// the run, and `high`, like the default, does not.
+    pub fn limit(
+        key: &'static str,
+        low: &'static str,
+        high: &'static str,
+        args: fn() -> Vec<String>,
+    ) -> Setting {
+        let value = |given| Value {
+            flag: &[],
+            env: given,
+            toml: given,
+        };
+        Setting {
+            key,
+            values: [value(low), value(high)],
+            default: 1,
+            args,
+            effect: passed,
         }
     }
 
@@ -697,8 +1054,9 @@ mod helpers {
     /// source decided.
     pub fn check(setting: &Setting) {
         let mut disagreements = Vec::new();
-        for mask in 0..1u32 << SOURCES.len() {
-            let present: Vec<Source> = SOURCES
+        let sources = setting.sources();
+        for mask in 0..1u32 << sources.len() {
+            let present: Vec<Source> = sources
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| mask & (1 << i) != 0)
@@ -752,7 +1110,7 @@ mod helpers {
                 Source::File => {
                     let path = config_file(
                         &format!("precedence-{}-{value}.toml", setting.key),
-                        format!("{} = {}\n", setting.file_key(), spelled.toml),
+                        setting.file(spelled.toml),
                     );
                     command.arg("--config").arg(path);
                 }
@@ -763,6 +1121,65 @@ mod helpers {
 
     pub fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// docs/configuration.md.
+    pub fn guide() -> String {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/configuration.md");
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The start of the header row of the guide's table of settings.
+    pub const SETTINGS_TABLE: &str = "| Flag |";
+
+    /// The start of the header row of the guide's table of limits.
+    pub const LIMITS_TABLE: &str = "| Key in `[limits]` |";
+
+    /// Each row of the guide's table whose header row starts with `header`, every row up to
+    /// the end of the table, each cell as the text in its first backticks or, with none, the
+    /// cell.
+    pub fn rows<'a>(guide: &'a str, header: &str) -> Vec<Vec<&'a str>> {
+        let mut lines = guide.lines().skip_while(|line| !line.starts_with(header));
+        assert!(lines.next().is_some(), "no table headed {header}");
+        assert!(lines.next().is_some_and(|line| line.starts_with("|---")));
+        let rows = lines.take_while(|line| line.starts_with('|'));
+        rows.map(|line| {
+            let cells = line.trim_matches('|').split('|');
+            cells
+                .map(|cell| cell.split('`').nth(1).unwrap_or(cell.trim()))
+                .collect()
+        })
+        .collect()
+    }
+
+    /// The keys the file may hold, as vcrd's error for a key it does not know lists them.
+    pub fn accepted_keys() -> Vec<String> {
+        let unknown = config_file("unknown-key.toml", "no_such_key = 1\n");
+        let out = json(
+            vcrd().args(["inspect", EXAMPLE, "--config"]).arg(&unknown),
+            1,
+        );
+        let message = out["error"]["message"].as_str().unwrap();
+        let (_, keys) = message.split_once("the keys are ").unwrap();
+        keys.split(", ").map(str::to_owned).collect()
+    }
+
+    /// Each key a TOML file sets, a table's by its dotted key, with its value as written. A
+    /// comment or a blank line sets none.
+    pub fn written(toml: &str) -> Vec<(String, String)> {
+        let mut table = String::new();
+        let mut written = Vec::new();
+        let lines = toml.lines();
+        for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            match line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                Some(name) => table = format!("{name}."),
+                None => {
+                    let (key, value) = line.split_once(" = ").unwrap();
+                    written.push((format!("{table}{key}"), value.to_owned()));
+                }
+            }
+        }
+        written
     }
 
     /// verify, with the fixture `{name}.jwt` and its key set, `{name}.jwks.json`.

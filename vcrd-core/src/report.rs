@@ -70,6 +70,23 @@ impl<T> PhaseOutcome<T> {
         }
     }
 
+    /// The outcome with its findings grouped, at most `max_examples` examples to a kind
+    /// ([`Finding::grouped`]). The runner does this once each phase is complete, so that
+    /// formats and suites report each occurrence as they find it.
+    pub(crate) fn grouped(self, max_examples: usize) -> Self {
+        match self {
+            PhaseOutcome::Failed { output, findings } => PhaseOutcome::Failed {
+                output,
+                findings: Finding::grouped(findings, max_examples),
+            },
+            PhaseOutcome::Passed { output, findings } => PhaseOutcome::Passed {
+                output,
+                findings: Finding::grouped(findings, max_examples),
+            },
+            not_run => not_run,
+        }
+    }
+
     /// What the phase established, whether it passed or failed.
     pub fn output(&self) -> Option<&T> {
         match self {

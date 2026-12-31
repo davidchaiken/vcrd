@@ -9,7 +9,8 @@ describes each check a result can list as not evaluated, and each reason;
 `vcrd-cli/tests/not_evaluated_reference.rs` checks those the same way.
 
 **Note: This document is read by `vcrd-core/tests/finding_reference.rs` (each code's
-`<a id>` anchor), `vcrd-cli/tests/not_evaluated_reference.rs` (each check's and reason's
+`<a id>` anchor, and whether its entry has "Detail" or "Detail of each example"),
+`vcrd-cli/tests/not_evaluated_reference.rs` (each check's and reason's
 anchor, under "Checks not evaluated") and `vcrd-cli/tests/output.rs` (that section's
 heading). Changes to this documentation will likely cause code tests to fail, which will
 need to be fixed with code updates.**
@@ -21,7 +22,12 @@ Each entry gives:
   Only an error fails its phase. An error attributed to `vcrd` makes the exit code 6, one
   attributed to `policy` makes it 5, and one attributed to the `input` or the
   `environment` gives the code of its phase: 2 for parse, 3 for inspect, 4 for verify.
-- **Detail**: the members of `detail` besides `type`, which repeats the condition.
+- **Detail**: the members of `detail` besides `type`, which repeats the condition. Some
+  conditions can occur many times, once for each name, item or key set member that has the
+  problem. Such a condition has one finding, however many there are: `detail` has `total`,
+  how many, and `examples`, the first of them, at most 10 by default (`max_examples`,
+  [configuration.md], "Limits"). Its entry says **Detail of each example** instead, and
+  lists the members each example has.
 - **Standard**: the text the condition comes from, or "none" for a rule of vcrd's own.
 - **Remedy**: what the reader can do about it.
 
@@ -40,33 +46,53 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 ### <a id="parse.input_too_large"></a>`parse.input_too_large`
 
-- **Meaning.** The input is larger than the size limit, 256 KiB. vcrd checks this before
-  anything else, and reads at most one byte past the limit.
+- **Meaning.** The input is larger than the size limit, 256 KiB by default. vcrd checks
+  this before anything else, and reads at most one byte past the limit.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `limit`: the limit, in bytes. `read`: how many bytes vcrd read. `size`: the
   file's size, absent when the input is not a file.
 - **Standard.** None: a structural limit ([REQUIREMENTS] §6, [ARCHITECTURE] §4).
-- **Remedy.** Check that the input is the credential alone. The limit cannot yet be set
-  from the command line ([DEVELOPMENT-PLAN.md], milestone 3).
+- **Remedy.** Check that the input is the credential alone. To accept larger inputs, raise
+  `max_input_bytes` in the configuration file's `[limits]` table ([configuration.md],
+  "Limits").
 
 ### <a id="parse.nesting_too_deep"></a>`parse.nesting_too_deep`
 
-- **Meaning.** A JSON document nests deeper than the depth limit, 32 levels. A scan finds
-  this before any JSON is parsed.
+- **Meaning.** A JSON document nests deeper than the depth limit, 32 levels by default. A
+  scan finds this before any JSON is parsed.
 - **Attribution and severity.** `policy`, `error`.
 - **Detail.** `segment`: `header`, `payload` or `signature`, absent when the input as a
   whole is the JSON document. `limit`: the limit. `found`: the depth the scan reached.
 - **Standard.** None: a structural limit ([ARCHITECTURE] §4).
-- **Remedy.** As for `parse.input_too_large`.
+- **Remedy.** As for `parse.input_too_large`, with `max_depth`, at most 127, the deepest
+  JSON vcrd's parser reads.
 
-### <a id="parse.too_many_claims"></a>`parse.too_many_claims`
+### <a id="parse.too_many_values"></a>`parse.too_many_values`
 
-- **Meaning.** The payload has more scalar values than the claim limit, 512; vcrd stopped
-  listing them at the limit.
+- **Meaning.** The header or the payload has more values than the limit, 512 in each by
+  default. Every scalar is a value, and so is every empty array and empty object. A scan
+  counts them before any JSON is parsed, so the result has none of that segment's values,
+  and does not say whether the segment is valid JSON.
 - **Attribution and severity.** `policy`, `error`.
-- **Detail.** `limit`: the limit.
-- **Standard.** None: a structural limit ([ARCHITECTURE] §4).
-- **Remedy.** As for `parse.input_too_large`.
+- **Detail.** `segment`: `header` or `payload`. `limit`: the limit. `found`: how many values
+  the scan counted.
+- **Standard.** None: a structural limit ([ARCHITECTURE] §4). Parsed, a credential of many
+  small values takes many times its size in memory.
+- **Remedy.** As for `parse.input_too_large`, with `max_values`.
+
+### <a id="parse.path_too_long"></a>`parse.path_too_long`
+
+- **Meaning.** The path to a value in the header or the payload is longer than the limit,
+  512 bytes by default, as vcrd writes it, such as `credentialSubject.degree.name`. A path
+  that long has a very long member name in it, or many names. The result leaves out every
+  value at a path over the limit, and lists the others.
+- **Attribution and severity.** `policy`, `error`.
+- **Detail.** `segment`: `header` or `payload`. `limit`: the limit, in bytes. `found`: the
+  longest path's length.
+- **Standard.** None: a structural limit ([ARCHITECTURE] §4). vcrd writes a path beside
+  each value it lists, so without the limit a small credential could make a result many
+  times its size.
+- **Remedy.** As for `parse.input_too_large`, with `max_path_bytes`.
 
 ### <a id="parse.trailing_whitespace"></a>`parse.trailing_whitespace`
 
@@ -180,8 +206,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   value, as [RFC 7515] §4 and [RFC 7519] §4 permit, reports each repeated name, and still
   verifies.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `segment`: `header` or `payload`, absent when the input as a whole is the
-  JSON document. `path`: where the name repeats. `count`: how many times it appears.
+- **Detail of each example.** `segment`: `header` or `payload`, absent when the input as a
+  whole is the JSON document. `path`: where the name repeats. `count`: how many times it
+  appears. `total` is how many names repeat.
 - **Standard.** [RFC 7515] §4; [RFC 7519] §4.
 - **Remedy.** Software that keeps the first value instead reads a different credential
   from the same bytes. The issuer must reissue it with unique names.
@@ -190,9 +217,9 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** The header's `crit` (Critical) breaks one of the rules for its value.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `problem`: `not_array`; `empty`; `{"not_string": index}`, the item at that
-  position; `{"duplicate": name}`; `{"registered": name}`, a name [RFC 7515] defines, which
-  `crit` must not list; or `{"not_in_header": name}`.
+- **Detail of each example.** `problem`: `not_array`; `empty`; `{"not_string": index}`, the
+  item at that position; `{"duplicate": name}`; `{"registered": name}`, a name [RFC 7515]
+  defines, which `crit` must not list; or `{"not_in_header": name}`.
 - **Standard.** [RFC 7515] §4.1.11.
 - **Remedy.** The issuer must fix the header.
 
@@ -283,7 +310,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** A later `@context` item is neither a string nor an object.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the item.
+- **Detail of each example.** `path`: the item.
 - **Standard.** [VCDM 2.0] §4.3: later items MUST be URLs and objects, each processable
   as a JSON-LD context. A string item is checked as a URL (`inspect.url_invalid`);
   whether an item is processable needs JSON-LD, which vcrd does not do yet, and
@@ -294,7 +321,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** An object that must have a `type` has none, or an empty one.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the object.
+- **Detail of each example.** `path`: the object.
 - **Standard.** [VCDM 2.0] §4.5: credentials MUST contain `type`, and its table lists the
   objects that MUST have one: `credentialStatus` (also §4.10), `termsOfUse`, `evidence`,
   `refreshService` and `credentialSchema` (also §4.11).
@@ -304,7 +331,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** A `type` value is not a string.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the value.
+- **Detail of each example.** `path`: the value.
 - **Standard.** [VCDM 2.0] §4.5: the value of `type` MUST be one or more terms and
   absolute URL strings. Whether a string is a term or an absolute URL depends on the
   contexts, which vcrd does not process yet.
@@ -354,7 +381,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** A subject is not an object.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the subject.
+- **Detail of each example.** `path`: the subject.
 - **Standard.** [VCDM 2.0] §4.8: `credentialSubject` is a set of objects.
 - **Remedy.** The issuer must write each subject as an object.
 
@@ -363,7 +390,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** An empty subject object, or an empty set of subjects: present, and the
   subject of no claim.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the subject, or the set.
+- **Detail of each example.** `path`: the subject, or the set.
 - **Standard.** [VCDM 2.0] §4.8: each object MUST be the subject of one or more claims
   ([ARCHITECTURE] §10 [S5]).
 - **Remedy.** As for `inspect.credential_subject_missing`.
@@ -372,7 +399,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 
 - **Meaning.** A subject with an `id` and nothing else.
 - **Attribution and severity.** `input`, `warning`.
-- **Detail.** `path`: the subject.
+- **Detail of each example.** `path`: the subject.
 - **Standard.** [VCDM 2.0] §4.8: each object MUST be the subject of one or more claims.
   vcrd reports one with only an `id` as a warning, not an error ([DEVELOPMENT-PLAN.md],
   milestone 1, decided 2026-10-01).
@@ -384,7 +411,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** A value that must be a URL is not one under the [WHATWG URL Standard]. The
   value is not shown, since it may be a claim.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the value. `error`: the URL parser's error.
+- **Detail of each example.** `path`: the value. `error`: the URL parser's error.
 - **Standard.** [VCDM 2.0] §2 defines a URL by the [WHATWG URL Standard]; §4.3 for a
   `@context` item, §4.4 for an `id`.
 - **Remedy.** The issuer must write the value as a URL. A relative one, such as
@@ -395,8 +422,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** A URL parses only after the parser corrected it, which the URL Standard
   calls a validation error.
 - **Attribution and severity.** `input`, `warning`.
-- **Detail.** `path`: the value. `violations`: the corrections, by the URL Standard's
-  names.
+- **Detail of each example.** `path`: the value. `violations`: the corrections, by the URL
+  Standard's names.
 - **Standard.** The [WHATWG URL Standard]'s validation errors. A warning, since the URL
   parses ([DEVELOPMENT-PLAN.md], milestone 1, decided 2026-10-01).
 - **Remedy.** Another parser may read the URL differently, or reject it. The issuer can
@@ -407,7 +434,7 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** An object that must have an `id` has none: a `credentialSchema`. An `id`
   that is present and not a URL is `inspect.url_invalid` instead.
 - **Attribution and severity.** `input`, `error`.
-- **Detail.** `path`: the object, such as `credentialSchema[1]`.
+- **Detail of each example.** `path`: the object, such as `credentialSchema[1]`.
 - **Standard.** [VCDM 2.0] §4.11: each `credentialSchema` MUST have an `id`, a URL
   identifying the schema.
 - **Remedy.** Without it, no verifier can find the schema. vcrd does not check schemas
@@ -420,10 +447,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `input`, `warning`. A warning, though [VCDM 2.0] §4.6
   says MUST: both properties are optional, which §1.3 lets a verifier ignore, and the
   Recommendation's own Example 40 gives `name` a map keyed by language.
-- **Detail.** `path`: the value, such as `name` or `description[0]`. `problem`:
-  `wrong_type`, neither a string nor an object; `value_missing`, an object without a
-  string `@value`; or `{"other_member": name}`, an object with a member other than
-  `@value`, `@language` and `@direction`.
+- **Detail of each example.** `path`: the value, such as `name` or `description[0]`.
+  `problem`: `wrong_type`, neither a string nor an object; `value_missing`, an object
+  without a string `@value`; or `{"other_member": name}`, an object with a member other
+  than `@value`, `@language` and `@direction`.
 - **Standard.** [VCDM 2.0] §4.6 and §11.1.
 - **Remedy.** Software that shows the credential's name may show nothing, or the wrong
   text. The issuer can write it as a string, or as `{"@value": …, "@language": …}`.
@@ -564,8 +591,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Meaning.** A claim replicated as a header parameter differs from the claim in the
   payload. The values are not shown, since they may be claims.
 - **Attribution and severity.** `input`, `warning`.
-- **Detail.** `claim`: its name. `iss` is compared with the issuer instead, as
-  `inspect.iss_mismatch`, and the header parameters [RFC 7515] defines are not claims.
+- **Detail of each example.** `claim`: its name. `iss` is compared with the issuer instead,
+  as `inspect.iss_mismatch`, and the header parameters [RFC 7515] defines are not claims.
 - **Standard.** [RFC 7519] §5.3: a recipient SHOULD check that a replicated claim is
   identical to the claim. [VC-JOSE-COSE] §3.1.3 applies §5.3 to credentials.
 - **Remedy.** vcrd reads claims from the payload. A reader of the header sees another
@@ -995,9 +1022,8 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Standard.** None: a limit of vcrd's own, the caller's to raise ([ARCHITECTURE] §10
   [Q4]; the decision of 2026-12-01, [DEVELOPMENT-PLAN.md], milestone 2). [RFC 7518] §3.3
   sets a minimum and no maximum.
-- **Remedy.** A caller that expects keys this long can raise
-  `Limits::max_rsa_modulus_bits`; no flag changes it before milestone 3's configuration
-  file.
+- **Remedy.** A caller that expects keys this long can raise `max_rsa_modulus_bits` in the
+  configuration file's `[limits]` table ([configuration.md], "Limits").
 
 ### <a id="verify.key_too_short"></a>`verify.key_too_short`
 
@@ -1122,8 +1148,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   caller error (`key_set_rejected`, [output.md](output.md)). A member is a JWK, whose own
   JSON members RFC 7517 §4 calls parameters, as here.
 - **Attribution and severity.** `policy`, `warning`: the key set is the caller's.
-- **Detail.** `index`: the member's position in `keys`, from 0, which names it and gives
-  it no precedence. `kid`: its `kid`, when that is a string. `problem`, one of:
+- **Detail of each example.** `index`: the member's position in `keys`, from 0, which names
+  it and gives it no precedence. `kid`: its `kid`, when that is a string. `problem`, one
+  of:
   - `not_object`: the member is not a JSON object;
   - `{"parameter_repeated": name}`: a parameter's name appears more than once;
   - `kty_missing`: no `kty`, or one that is not a string;
@@ -1154,8 +1181,8 @@ repository; neither has a dated copy, so each is linked where it is published no
   here. Reported once per verify, before the proof's findings. With `strict`, the
   default, the set is rejected instead (`key_set_rejected`).
 - **Attribution and severity.** `policy`, `warning`: the key set is the caller's.
-- **Detail.** `index`: the member's position in `keys`, from 0. `kid`: its `kid`, when
-  that is a string. `parameters`: the private parameters present.
+- **Detail of each example.** `index`: the member's position in `keys`, from 0. `kid`: its
+  `kid`, when that is a string. `parameters`: the private parameters present.
 - **Standard.** [RFC 7518] §6.2.2 and §6.3.2, and [RFC 8037] §2, define the private
   parameters; a verifier needs only the public ones.
 - **Remedy.** Give vcrd a key set of public keys only, and keep the private key where its
@@ -1170,8 +1197,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   this; members that hold one key are `verify.key_set_key_repeated`. Reported once per
   verify, before the proof's findings.
 - **Attribution and severity.** `policy`, `warning`.
-- **Detail.** `kid`: the shared `kid`. `kty`, and `crv` when the key type has one.
-  `members`: the positions in `keys` of the members with the `kid` and the key type.
+- **Detail of each example.** `kid`: the shared `kid`. `kty`, and `crv` when the key type
+  has one. `members`: the positions in `keys` of the members with the `kid` and the key
+  type.
 - **Standard.** [RFC 7517] §4.5: different keys within a JWK Set should have distinct
   `kid`s; keys of different types may share one as equivalent alternatives. The decision
   of 2026-11-24 ([DEVELOPMENT-PLAN.md], milestone 2).
@@ -1185,9 +1213,9 @@ repository; neither has a dated copy, so each is linked where it is published no
   rejected instead (`key_set_rejected`). Reported once per verify, before the proof's
   findings. A weak key the credential names is `verify.weak_key`.
 - **Attribution and severity.** `policy`, `warning`: the key set is the caller's.
-- **Detail.** `index`: the member's position in `keys`, from 0. `kid`: its `kid`, when
-  that is a string. `criterion`: the weak-key test it fails, as `verify.weak_key` names
-  it; for Ed25519, `small_order`.
+- **Detail of each example.** `index`: the member's position in `keys`, from 0. `kid`: its
+  `kid`, when that is a string. `criterion`: the weak-key test it fails, as
+  `verify.weak_key` names it; for Ed25519, `small_order`.
 - **Standard.** [REQUIREMENTS] §10, with the criteria in [ARCHITECTURE] §8. The decision
   of 2026-11-29 ([DEVELOPMENT-PLAN.md], milestone 2).
 - **Remedy.** Remove the member: no proof under its key establishes anything.
@@ -1204,12 +1232,12 @@ repository; neither has a dated copy, so each is linked where it is published no
   HMAC proof is then the shortest spelling, its length the one HS256, HS384 and HS512's
   minimum checks.
 - **Attribution and severity.** `policy`, `warning`.
-- **Detail.** `thumbprint`: the key's RFC 7638 thumbprint; absent for an `oct` key, whose
-  thumbprint would be a hash of the secret. `members`: each member holding it, by `index`
-  and `kid`. `algorithms`: for `oct` members, the HMAC algorithms under which they hold
-  one key, such as `["HS384", "HS512"]`; absent for a public key, one key under every
-  algorithm. Members that hold one key under some algorithms and another set under
-  others are named once for each set.
+- **Detail of each example.** `thumbprint`: the key's RFC 7638 thumbprint; absent for an
+  `oct` key, whose thumbprint would be a hash of the secret. `members`: each member
+  holding it, by `index` and `kid`. `algorithms`: for `oct` members, the HMAC algorithms
+  under which they hold one key, such as `["HS384", "HS512"]`; absent for a public key, one
+  key under every algorithm. Members that hold one key under some algorithms and another
+  set under others are named once for each set.
 - **Standard.** [RFC 7517] §5: a JWK Set is a set of keys. [RFC 2104] §2: a key no longer
   than the hash's block is padded with zero octets, and a longer one is hashed first. The
   decisions of 2026-11-24 and 2026-12-04 ([DEVELOPMENT-PLAN.md], milestone 2).
@@ -1226,8 +1254,9 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `policy`. With `strict`, an `error` when no eligible
   member's key gives a correct proof, which is then why verify fails, beside
   `verify.caller_key_not_found`; a `warning` otherwise. With `lenient`, a `warning`.
-- **Detail.** `key`: the key, as `key_provenance.keys` names it, without its `members`.
-  `member`: the member, by `index` and `kid`. `header_kid`: the header's, resolved.
+- **Detail of each example.** `key`: the key, as `key_provenance.keys` names it, without its
+  `members`. `member`: the member, by `index` and `kid`. `header_kid`: the header's,
+  resolved.
 - **Standard.** [RFC 7517] §4.5: `kid` selects a key within a JWK Set, and a key's `kid`
   is the one its holder gave it. The decision of 2026-11-24 ([DEVELOPMENT-PLAN.md],
   milestone 2).
@@ -1269,10 +1298,10 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `policy`: a member's parameters are the caller's policy.
   An `error` when no eligible member's key gives a correct proof, which is then why verify
   fails, beside `verify.caller_key_not_found`; a `warning` otherwise.
-- **Detail.** `key`: the key, as `key_provenance.keys` names it, without its `members`.
-  `member`: the member, by `index` and `kid`. `parameter`: `alg`, `use` or `key_ops`.
-  `value`: the parameter's value, an array for `key_ops`. `algorithm`: the declared
-  algorithm.
+- **Detail of each example.** `key`: the key, as `key_provenance.keys` names it, without its
+  `members`. `member`: the member, by `index` and `kid`. `parameter`: `alg`, `use` or
+  `key_ops`. `value`: the parameter's value, an array for `key_ops`. `algorithm`: the
+  declared algorithm.
 - **Standard.** [RFC 8725] §3.1: each key is used with exactly one algorithm, checked
   when the cryptographic operation is done. [RFC 7517] §4.2–4.4: `use` (`sig` for a
   signature), `key_ops` (`verify`) and `alg`.
@@ -1291,9 +1320,9 @@ repository; neither has a dated copy, so each is linked where it is published no
 - **Attribution and severity.** `policy`. With `strict`, an `error` when no eligible
   member's key gives a correct proof, beside `verify.caller_key_not_found`; a `warning`
   otherwise. With `lenient`, a `warning`.
-- **Detail.** `key`: the key, as `key_provenance.keys` names it, without its `members`.
-  `member`: the member, by `index` and `kid`. `alg`: the member's. `declared`: the
-  credential's.
+- **Detail of each example.** `key`: the key, as `key_provenance.keys` names it, without its
+  `members`. `member`: the member, by `index` and `kid`. `alg`: the member's. `declared`:
+  the credential's.
 - **Standard.** [RFC 8037] §3.1 defines `EdDSA`, whose curve the key gives; [RFC 9864]
   §2.2 defines `Ed25519` and deprecates the polymorphic name. The decisions of 2026-11-19
   and 2026-11-24 ([DEVELOPMENT-PLAN.md], milestone 2).
@@ -1488,6 +1517,7 @@ give the names alone. Each entry gives:
 | <a id="not_evaluated.reason.phase_not_reached"></a>`phase_not_reached` | the check belongs to a phase that did not run | not yet: when parse fails, the later phases' checks are left out, and `phases` says which phases did not run |
 
 [ARCHITECTURE]: ../ARCHITECTURE.md
+[configuration.md]: configuration.md
 [DEVELOPMENT-PLAN.md]: ../DEVELOPMENT-PLAN.md
 [did:key]: https://w3c-ccg.github.io/did-key-spec/
 [JSON-LD 1.1]: https://www.w3.org/TR/2020/REC-json-ld11-20200716/

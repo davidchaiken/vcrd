@@ -42,9 +42,9 @@ pub use finding::{
     Attribution, Base64urlProblem, ClaimLocation, CritProblem, DateField, DidKeyProblem, Finding,
     FindingDetail, IssuerKeyUnobtainable, IssuerProblem, JwkProblem, JwsJsonSyntax, JwsSegment,
     KeyRef, KeySetMemberProblem, KeySourceKind, LanguageValueProblem, MemberExclusion, MemberRef,
-    NotDeciding, Severity, WeakKeyCriterion,
+    NotDeciding, Occurrences, REPEATABLE, Severity, WeakKeyCriterion,
 };
-pub use json::{DuplicateName, Json, Member, nesting_depth};
+pub use json::{DuplicateName, Extent, Json, Member, extent};
 pub use key_set::{KeySet, KeySetChecks, KeySetError, KeySetProblem, KeySetSummary, NotJwkSet};
 pub use keys::{
     Jwk, Key, KeyProvenance, KeyReport, KeySecret, KeySource, PublicJwk, PublicKey, Refusal,

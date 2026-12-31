@@ -579,9 +579,11 @@ fn strict_checks_reject_a_set_with_problems_and_name_each() {
     ed448["kid"] = json!("shared");
     let key_set =
         json!({"keys": [{"kty": "XYZ", "kid": "unknown"}, private, first, second, ed448]});
-    let Err(KeySetError::Rejected { problems }) = read(&key_set, KeySetChecks::Strict) else {
+    let Err(KeySetError::Rejected { total, problems }) = read(&key_set, KeySetChecks::Strict)
+    else {
         panic!("rejected")
     };
+    assert_eq!(total, problems.len());
     assert_eq!(
         problems,
         [
