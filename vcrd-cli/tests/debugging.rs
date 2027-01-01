@@ -1,12 +1,16 @@
-//! The debugging guide (docs/debugging.md; ARCHITECTURE §10 [G1]) and the launch
-//! configuration it uses, checked against the repository, so that a new fixture, a
-//! renamed function or an edited script cannot leave them behind.
+//! The debugging guide (docs/debugging.md; ARCHITECTURE §10 [G1]), the launch
+//! configuration it uses and the image it builds, checked against the repository, so that
+//! a new fixture, a renamed function, an edited script or a new version of CodeLLDB cannot
+//! leave them behind.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use helpers::{ROOT, arguments, configured_tables, guide, launch, picked, tables};
+use helpers::{
+    CODELLDB_MARKERS, ROOT, arguments, configured_tables, fixed_arguments, guide, input_options,
+    launch, picked, tables, versions_after,
+};
 
 /// In a `#[cfg(test)]` module so that the workspace's panic lints exempt it, as they
 /// do test functions (docs/reviews/milestone-0.md, gap 1).
@@ -76,6 +80,42 @@ mod helpers {
             .collect()
     }
 
+    /// A configuration's arguments as they are, without a picker's options put in.
+    pub fn fixed_arguments(configuration: &Value) -> Vec<String> {
+        configuration["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .filter(|arg| !arg.contains("${input:"))
+            .collect()
+    }
+
+    /// The options of each picker of a configuration's own that chooses its input, as
+    /// `fixtures/${input:hmacExample}.jwt` does: the text the reader selects in VS Code.
+    pub fn input_options(launch: &Value, configuration: &Value) -> BTreeSet<String> {
+        let pickers = launch["inputs"].as_array().unwrap();
+        let mut options = BTreeSet::new();
+        for arg in configuration["args"].as_array().unwrap() {
+            let arg = arg.as_str().unwrap();
+            if !["examples/", "fixtures/"]
+                .iter()
+                .any(|d| arg.starts_with(d))
+            {
+                continue;
+            }
+            for picker in pickers {
+                let id = picker["id"].as_str().unwrap();
+                if id != "input" && arg.contains(&format!("${{input:{id}}}")) {
+                    for option in picker["options"].as_array().unwrap() {
+                        options.insert(option.as_str().unwrap().to_owned());
+                    }
+                }
+            }
+        }
+        options
+    }
+
     /// The rows of every table in the guide's section `heading`, its subsections
     /// included, each as its cells with the backticks removed. Header rows, which a
     /// delimiter row follows, are left out.
@@ -140,6 +180,31 @@ mod helpers {
             found.push((configuration, rows));
         }
         found
+    }
+
+    /// What comes before CodeLLDB's version where the guide or the image gives one: in
+    /// prose, such as `CodeLLDB 1.12.3's`; in the directory of its lldb on macOS; and in the
+    /// URL of a package the image downloads.
+    pub const CODELLDB_MARKERS: [&str; 3] = [
+        "CodeLLDB ",
+        "vadimcn.vscode-lldb-",
+        "codelldb/releases/download/v",
+    ];
+
+    /// Each version `text` gives just after `marker`: the digits and dots there, less a
+    /// full stop that ends a sentence. A marker followed by anything else gives none.
+    pub fn versions_after(text: &str, marker: &str) -> Vec<String> {
+        text.split(marker)
+            .skip(1)
+            .filter_map(|rest| {
+                let version: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                let version = version.trim_end_matches('.');
+                (!version.is_empty()).then(|| version.to_owned())
+            })
+            .collect()
     }
 }
 
@@ -231,8 +296,9 @@ fn the_guide_breaks_in_functions_that_exist() {
 
 /// The line before each table of where to break names, alone, the launch configuration
 /// to run its rows with, and that configuration offers each row's input: in the input
-/// picker, or in its own arguments, with any picker of its own expanded
-/// (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-25 and 2026-12-04).
+/// picker, or in its own arguments (DEVELOPMENT-PLAN.md, milestone 2, decided 2026-11-25
+/// and 2026-12-04). Where a picker of its own chooses the input, the row gives the option
+/// to select, the text VS Code shows, not the path the picker makes of it.
 #[test]
 fn each_table_names_a_configuration_that_offers_its_inputs() {
     let guide = guide();
@@ -258,16 +324,19 @@ fn each_table_names_a_configuration_that_offers_its_inputs() {
                 panic!("docs/debugging.md: no configuration {configuration} in .vscode/launch.json")
             });
         let args = arguments(&launch, found);
+        let fixed = fixed_arguments(found);
+        let options = input_options(&launch, found);
         for row in rows {
             let input = &row[1];
             let offered = if args.iter().any(|arg| arg == "${input:input}") {
                 picked.contains(input)
             } else {
-                args.contains(input)
+                fixed.contains(input) || options.contains(input)
             };
             assert!(
                 offered,
-                "docs/debugging.md: {configuration} does not offer {input}"
+                "docs/debugging.md: {configuration} does not offer {input}, as its arguments \
+                 give it or as an option of its picker, {options:?}"
             );
         }
     }
@@ -345,6 +414,45 @@ fn the_guide_names_paths_that_exist() {
     assert!(
         missing.is_empty(),
         "docs/debugging.md names paths that do not exist: {missing:?}"
+    );
+}
+
+/// CodeLLDB's version is the one the guide's table of what is known to work gives,
+/// wherever the guide or `docker/debugging/Dockerfile` gives one: in the text, in the
+/// `PATH` to its lldb on macOS, and in the URLs of the packages the image downloads, so
+/// that a move to a new version cannot leave one behind.
+#[test]
+fn codelldb_has_one_version() {
+    let guide = guide();
+    let version = tables(&guide, "Known to work")
+        .into_iter()
+        .find(|row| row.first().is_some_and(|cell| cell == "CodeLLDB"))
+        .map(|row| row[1].clone())
+        .expect("docs/debugging.md: a CodeLLDB row in \"Known to work\"");
+    let dockerfile = "docker/debugging/Dockerfile";
+    let image = fs::read_to_string(format!("{ROOT}/{dockerfile}")).unwrap();
+    let files = [("docs/debugging.md", &guide), (dockerfile, &image)];
+    let mut given = Vec::new();
+    for (file, text) in files {
+        for marker in CODELLDB_MARKERS {
+            for found in versions_after(text, marker) {
+                given.push((file, marker, found));
+            }
+        }
+    }
+    // The macOS `PATH` and the image's packages are found, so that the test cannot pass
+    // by finding no version at all.
+    let [_, path, package] = CODELLDB_MARKERS;
+    for (file, marker) in [("docs/debugging.md", path), (dockerfile, package)] {
+        assert!(
+            given.iter().any(|&(f, m, _)| f == file && m == marker),
+            "{file}: no version after {marker:?}"
+        );
+    }
+    let other: Vec<_> = given.iter().filter(|(_, _, v)| *v != version).collect();
+    assert!(
+        other.is_empty(),
+        "docs/debugging.md's table gives CodeLLDB {version}, but these give another: {other:?}"
     );
 }
 
