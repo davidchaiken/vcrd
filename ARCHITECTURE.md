@@ -63,8 +63,8 @@ ones it does not. `vcrd-core` depends on:
 | JWS encoding | `base64` | base64url segments of the compact serialization |
 | `did:key` | `bs58`, `unsigned-varint` | base58btc, the multibase encoding `did:key` identifiers use (prefix `z`), and the multicodec key-type prefix |
 | JSON | `serde_json` | parsing untrusted input |
-| URLs | `url` | URLs as VCDM 2.0 §2 defines them, by the WHATWG URL Standard (§4) |
-| Lexical grammars | `regex` | XML Schema's `dateTimeStamp` grammar, transcribed from the standard (§4) |
+| URLs | `url`, with `vc-jose` | URLs as VCDM 2.0 §2 defines them, by the WHATWG URL Standard (§4) |
+| Lexical grammars | `regex`, with `vc-jose` | XML Schema's `dateTimeStamp` grammar, transcribed from the standard (§4) |
 | Time | `time` | the instants of the validity period, and the clock |
 
 That set verified all five algorithms end to end in the prototype (finding 5), and its
@@ -82,6 +82,9 @@ implements, and the network milestones need a URL parser regardless. `url` bring
 crates, most of them the Unicode tables `idna` uses for internationalized domain names;
 their licenses are MIT, Apache-2.0 or Unicode-3.0. `regex` was already in the lockfile, as
 a test dependency, and is built without its Unicode tables, since the patterns are ASCII.
+Both are optional, and the `vc-jose` feature turns them on, since only its code uses them:
+from Rust 1.101, Cargo warns of a dependency that a build does not use (milestone 3,
+2026-12-31).
 
 For `vcrd-cli`'s `text` output, milestone 1 added `tabled` 0.22, built with `std` alone:
 the tables are built row by row, since their columns change with the verbosity level, so

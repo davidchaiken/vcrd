@@ -1,25 +1,25 @@
 Filename                             Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-vcrd-cli/src/args.rs                     172                 0   100.00%          14                 0   100.00%          96                 0   100.00%           0                 0         -
-vcrd-cli/src/exit.rs                      62                 6    90.32%           5                 1    80.00%          43                 3    93.02%           0                 0         -
-vcrd-cli/src/main.rs                     466                19    95.92%          24                 2    91.67%         261                11    95.79%           0                 0         -
-vcrd-cli/src/settings.rs                 402                16    96.02%          36                 0   100.00%         247                 4    98.38%           0                 0         -
-vcrd-cli/src/text.rs                    1300                45    96.54%          60                 0   100.00%         784                26    96.68%           0                 0         -
-vcrd-cli/src/view.rs                    1538               418    72.82%          89                 7    92.13%        1069               262    75.49%           0                 0         -
-vcrd-core/src/algorithms.rs              219                 4    98.17%          14                 0   100.00%         135                 3    97.78%           0                 0         -
-vcrd-core/src/context.rs                 101                22    78.22%          21                 1    95.24%         105                12    88.57%           0                 0         -
-vcrd-core/src/document.rs                 53                12    77.36%           5                 1    80.00%          39                 7    82.05%           0                 0         -
-vcrd-core/src/finding.rs                 342                 7    97.95%          18                 0   100.00%         250                 7    97.20%           0                 0         -
-vcrd-core/src/formats/vc_jose.rs        1258                30    97.62%          89                 2    97.75%         773                21    97.28%           0                 0         -
-vcrd-core/src/json.rs                    680                13    98.09%          74                 3    95.95%         429                10    97.67%           0                 0         -
-vcrd-core/src/key_set.rs                1646                72    95.63%         128                 2    98.44%        1025                48    95.32%           0                 0         -
-vcrd-core/src/keys.rs                   3166                53    98.33%         224                 1    99.55%        1940                37    98.09%           0                 0         -
-vcrd-core/src/lib.rs                      14                 0   100.00%           2                 0   100.00%           6                 0   100.00%           0                 0         -
-vcrd-core/src/redact.rs                  193                 1    99.48%          22                 0   100.00%         148                 0   100.00%           0                 0         -
-vcrd-core/src/registry.rs                 58                26    55.17%          13                 4    69.23%          46                13    71.74%           0                 0         -
-vcrd-core/src/report.rs                   51                 0   100.00%           7                 0   100.00%          40                 0   100.00%           0                 0         -
-vcrd-core/src/runner.rs                  831                18    97.83%          52                 1    98.08%         587                 9    98.47%           0                 0         -
-vcrd-core/src/suites/jws.rs             2211                75    96.61%         131                 2    98.47%        1333                28    97.90%           0                 0         -
-vcrd-core/src/vcdm.rs                    768                16    97.92%          50                 1    98.00%         468                 4    99.15%           0                 0         -
+vcrd-cli/src/args.rs                     113                 0   100.00%          14                 0   100.00%          96                 0   100.00%           0                 0         -
+vcrd-cli/src/exit.rs                      48                 4    91.67%           6                 1    83.33%          42                 2    95.24%           0                 0         -
+vcrd-cli/src/main.rs                     282                16    94.33%          24                 2    91.67%         246                13    94.72%           0                 0         -
+vcrd-cli/src/settings.rs                 266                15    94.36%          36                 0   100.00%         238                 6    97.48%           0                 0         -
+vcrd-cli/src/text.rs                     922                37    95.99%          60                 0   100.00%         729                29    96.02%           0                 0         -
+vcrd-cli/src/view.rs                    1296               431    66.74%          95                 7    92.63%         909               202    77.78%           0                 0         -
+vcrd-core/src/algorithms.rs              140                 5    96.43%          14                 0   100.00%         133                 5    96.24%           0                 0         -
+vcrd-core/src/context.rs                  91                11    87.91%          21                 1    95.24%         105                12    88.57%           0                 0         -
+vcrd-core/src/document.rs                 29                 6    79.31%           5                 1    80.00%          41                 7    82.93%           0                 0         -
+vcrd-core/src/finding.rs                 277                 7    97.47%          19                 0   100.00%         250                 7    97.20%           0                 0         -
+vcrd-core/src/formats/vc_jose.rs         781                21    97.31%          90                 2    97.78%         742                22    97.04%           0                 0         -
+vcrd-core/src/json.rs                    493                12    97.57%          76                 3    96.05%         400                11    97.25%           0                 0         -
+vcrd-core/src/key_set.rs                1082                65    93.99%         140                 2    98.57%         971                44    95.47%           0                 0         -
+vcrd-core/src/keys.rs                   2154                45    97.91%         236                 1    99.58%        1862                38    97.96%           0                 0         -
+vcrd-core/src/lib.rs                      12                 0   100.00%           2                 0   100.00%           6                 0   100.00%           0                 0         -
+vcrd-core/src/redact.rs                  131                 1    99.24%          22                 0   100.00%         140                 0   100.00%           0                 0         -
+vcrd-core/src/registry.rs                 37                12    67.57%          13                 4    69.23%          44                11    75.00%           0                 0         -
+vcrd-core/src/report.rs                   34                 0   100.00%           7                 0   100.00%          38                 0   100.00%           0                 0         -
+vcrd-core/src/runner.rs                  509                16    96.86%          56                 1    98.21%         569                11    98.07%           0                 0         -
+vcrd-core/src/suites/jws.rs             1519                29    98.09%         134                 2    98.51%        1269                27    97.87%           0                 0         -
+vcrd-core/src/vcdm.rs                    471                13    97.24%          50                 1    98.00%         446                 5    98.88%           0                 0         -
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-TOTAL                                  15531               853    94.51%        1078                28    97.40%        9824               505    94.86%           0                 0         -
+TOTAL                                  10687               746    93.02%        1120                28    97.50%        9276               452    95.13%           0                 0         -

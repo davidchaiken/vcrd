@@ -8,12 +8,14 @@ it also shows how to run CodeLLDB's lldb from the command line, on macOS and on 
 an Ubuntu container ([From the command line](#from-the-command-line)).
 
 **Note: This guide is read by `vcrd-cli/tests/debugging.rs`: the functions in the tables
-of where to break, every path it names, and its quotations of the scripts in
-`scripts/debugging/`. The same test reads `.vscode/launch.json`, which must offer every
-example and fixture, in its input picker or in a configuration of its own, and checks it
-against the configuration named before each table of where to break. Changes to this
-documentation will likely cause code tests to fail, which will need to be fixed with code
-updates.**
+of where to break, every path it names, its quotations of the scripts in
+`scripts/debugging/`, and each version of CodeLLDB it gives, which must be the one in its
+table of what is known to work, as the one in `docker/debugging/Dockerfile` must. The same
+test reads `.vscode/launch.json`, which must offer every example and fixture, in its input
+picker or in a configuration of its own, and checks it against the configuration named
+before each table of where to break, whose rows give each input as VS Code offers it for
+selection. Changes to this documentation will likely cause code tests to fail, which will
+need to be fixed with test scode updates.**
 
 ## Known to work
 
@@ -21,26 +23,26 @@ updates.**
 
 | Component | Version | Shown by |
 |---|---|---|
-| macOS | 27.0.1, arm64 | `sw_vers` and `uname -m` |
-| VS Code | 1.145.2 | `code --version` |
+| macOS | 27.3, arm64 | `sw_vers` and `uname -m` |
+| VS Code | 1.151.1 | `code --version` |
 | CodeLLDB | 1.12.3 | the Extensions view |
 | CodeLLDB's lldb | 22.1.8 | `version` in the Debug Console: `lldb version 22.1.8-codelldb` |
-| Rust | 1.99.1, the toolchain `rust-toolchain.toml` pins | `rustc --version` in the repository |
+| Rust | 1.101.0, the toolchain `rust-toolchain.toml` pins | `rustc --version` in the repository |
 
-Last run end-to-end on 2026-11-11; `docs/reviews/milestone-1.md` records the commit used for this run.
+Last run end-to-end on 2027-01-01.
 
 ### The command line
 
 | Component | macOS | Linux | Shown by |
 |---|---|---|---|
-| System | macOS 27.0.1, arm64 | Ubuntu 26.04.1 LTS, aarch64, in a container | `sw_vers`, or `grep PRETTY_NAME /etc/os-release`; `uname -m` |
-| Containers | | Docker Desktop 4.100.1 (247138), with Docker Engine 29.9.3 | Docker Desktop's About window; `docker version --format '{{.Server.Version}}'` |
+| System | macOS 27.3, arm64 | Ubuntu 26.04.1 LTS, aarch64, in a container | `sw_vers`, or `grep PRETTY_NAME /etc/os-release`; `uname -m` |
+| Containers | | Docker Desktop 4.103.0 (249122), with Docker Engine 29.10.2 | Docker Desktop's About window; `docker version --format '{{.Server.Version}}'` |
 | lldb | CodeLLDB 1.12.3's, `22.1.8-codelldb` | the same, from CodeLLDB 1.12.3's Linux package | `version` at lldb's prompt |
 | lldb's Python | 3.12.7, CodeLLDB's own | 3.12.7, CodeLLDB's own | `script import sys; print(sys.version)` at lldb's prompt |
-| Rust | 1.99.1 | 1.99.1 | `rustc --version` in the repository |
+| Rust | 1.101.0 | 1.101.0 | `rustc --version` in the repository |
 
-The first session from the command line was last run on Linux on 2026-11-26, in the
-image `docker/debugging/Dockerfile` builds, and on macOS on 2026-11-27.
+The first session from the command line was last run on 2027-01-01, on macOS and on Linux,
+in the image `docker/debugging/Dockerfile` builds.
 
 ## Setup
 
@@ -147,7 +149,7 @@ keep both of these settings.
    (vcrd_core::report::PhaseOutcome<vcrd_core::report::VerifyOutput>) Passed{output:{proofs:size=1}, findings:size=1} {
      output = {proofs:size=1}
      findings = size=1 {
-       [0] = {code:"verify.algorithm_deprecated", phase:Verify, attribution:Input, severity:Info, detail:AlgorithmDeprecated{declared:"EdDSA", replacement:Some("Ed25519")}}
+       [0] = {code:"verify.algorithm_deprecated", phase:Verify, attribution:Input, severity:Info, detail:AlgorithmDeprecated{declared:"EdDSA", replacement:Some("Ed25519")}, occurrences:None}
      }
    }
    ```
@@ -177,8 +179,8 @@ with `print`:
 - **At the breakpoint**, the function's parameters are in view.
 - **Step Over** (F10) runs the function a line at a time, and its locals appear as each
   is assigned.
-- **Step Out** (Shift+F11) finishes the function and breaks in its caller. The value it
-  returned and the caller's locals are then in view.
+- **Step Out** (Shift+F11) finishes the function and breaks in its caller, whose locals
+  are then in view.
 
 `vcrd-cli/tests/debugging.rs` fails when a function in these tables is not in its file,
 or when a table's configuration does not offer a row's input.
@@ -191,8 +193,8 @@ Run each row with **vcrd: pick an input**, choosing `verify` and the row's input
 |---|---|---|---|---|
 | The clock skew, limits and masking in use | `examples/ed25519.jwt` | `verify` | At the breakpoint: `*ctx` | `vcrd-core/src/lib.rs` |
 | The phases, in order, and that a failed inspect does not stop verify (REQUIREMENTS §4) | `fixtures/validity-reversed.jwt` | `run` | Step Over: `parse`, then `inspect` and `verify` | `vcrd-core/src/runner.rs` |
-| Why verify was not reached: with no key material, verify is impossible | `fixtures/issuer-missing.jwt` | `blocked_by_inspect` | Step Out: the value returned | `vcrd-core/src/runner.rs` |
-| The exit code and `status` | `examples/ed25519.jwt` | `exit_code` | At the breakpoint: `*report`, as in [A first session](#a-first-session). Step Out: the value returned | `vcrd-cli/src/exit.rs` |
+| Why verify was not reached: with no key material, verify is impossible | `fixtures/issuer-missing.jwt` | `blocked_by_inspect` | Step Out, then Step Over: `blocked`, in `run` | `vcrd-core/src/runner.rs` |
+| The exit code and `status` | `examples/ed25519.jwt` | `exit_code` | At the breakpoint: `*report`, as in [A first session](#a-first-session). Step Out, then Step Over: `exit_code` and `status` | `vcrd-cli/src/exit.rs` |
 
 ### Parse and inspect
 
@@ -200,9 +202,9 @@ Run each row with **vcrd: pick an input**, choosing `verify` and the row's input
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| The header and payload, parsed | `examples/ed25519.jwt` | `parse_compact` | Step Out: the value returned | `vcrd-core/src/formats/vc_jose.rs` |
-| A segment's depth, checked against the limit before its JSON is parsed (REQUIREMENTS §6) | `fixtures/deep-nesting.jwt` | `decode_object` | Continue until it breaks a second time, with `which` set to `Payload`. Step Over: `found`, beside `limits->max_depth` | `vcrd-core/src/formats/vc_jose.rs` |
-| Whether each value is a claim or metadata, and the value itself, which every output masks | `fixtures/canary.jwt` | `flatten` | Each time it breaks: `*leaves`, which gains a `Leaf`, with its `path`, `class` and `value`, for each value flattened | `vcrd-core/src/formats/vc_jose.rs` |
+| The header and payload, parsed | `examples/ed25519.jwt` | `parse_compact` | Step Out, then Step Over: `output` and `findings`, in `parse` | `vcrd-core/src/formats/vc_jose.rs` |
+| A segment's depth, checked against the limit before its JSON is parsed (REQUIREMENTS §6) | `fixtures/deep-nesting.jwt` | `decode_object` | Continue until it breaks a second time, with `which` set to `Payload`. Step Over: `depth` and `too_deep`, and look at the values | `vcrd-core/src/formats/vc_jose.rs` |
+| Whether each value is a claim or metadata, and the value itself, which every output masks | `fixtures/canary.jwt` | `flatten` | Step Over to see `leaves` and each `Leaf`, with its `path`, `class` and `value`, for each value flattened | `vcrd-core/src/formats/vc_jose.rs` |
 | Inspect's findings | `fixtures/validity-reversed.jwt` | `inspect_payload` | Step Out: `findings` and `output`, in `inspect` | `vcrd-core/src/formats/vc_jose.rs` |
 
 ### Keys
@@ -211,8 +213,8 @@ Run each row with **vcrd: pick an input**, choosing `verify` and the row's input
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| The `did:key` decoded | `examples/ed25519.jwt` | `decode_did_key` | At the breakpoint: `identifier`. Step Out: the value returned | `vcrd-core/src/keys.rs` |
-| The keys, and where each came from | `fixtures/embedded-jwk.jwt` | `resolve` | At the breakpoint: `*hints`. Step Over to its last line: `resolution`, whose `keys` holds each distinct key with its kinds | `vcrd-core/src/keys.rs` |
+| The `did:key` decoded | `examples/ed25519.jwt` | `decode_did_key` | At the breakpoint: `identifier`. Step Out, then Step Over: in `from_issuer`, the arm `Ok(DidKey::Usable(key))`, with `key`, the issuer's Ed25519 key. Step Over: `jwk`, the key as a JWK | `vcrd-core/src/keys.rs` |
+| The keys, and where each came from | `fixtures/embedded-jwk.jwt` | `resolve` | At the breakpoint: `*hints`. Step Out into `verify_proofs`: `resolution`, whose `keys` holds each distinct key with its kinds | `vcrd-core/src/keys.rs` |
 | The embedded key compared with the issuer key | `fixtures/embedded-jwk.jwt` | `compare_embedded` | Step Out, into `resolve`: `resolution.keys`, where the embedded key has an entry of its own, its thumbprint unlike the issuer key's | `vcrd-core/src/keys.rs` |
 | Which key decides, and which conditions for success are unmet (ARCHITECTURE §8, "Keys and proofs") | `fixtures/embedded-jwk-only.jwt` | `decide` | Step Over to its last line: `deciding` and `unmet` | `vcrd-core/src/keys.rs` |
 
@@ -222,13 +224,13 @@ Run with **vcrd: key-set**:
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| Each key set member's key, listed before any proof is made | `fixtures/key-set-kid.jwt` | `add_members` | At the breakpoint: `caller->set->members`. Step Over to its last line: `resolution->keys`, where each member's key has `caller` set to `Listed`, and `report.members` names the member it came from | `vcrd-core/src/keys.rs` |
+| Each key set member's key, listed before any proof is made | `fixtures/key-set-kid.jwt` | `add_members` | At the breakpoint: `caller->set->members`. Step Over to its last line: `public`, each public key's thumbprint with where it is listed, which joins members holding one key; and `resolution->keys`, where each member's key has `caller` set to `Listed` | `vcrd-core/src/keys.rs` |
 
 Run with **vcrd: key-set-checks**, once with `strict` and once with `lenient`:
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| Whether each member is eligible, and which key the rules consult | `fixtures/key-set-kid-not-header-kid.jwt` | `choose_caller_key` | Step Over past `standings`: each member's `correct`, `kid_differs` and `eligible`, which is false with `strict` and true with `lenient`. Step Over to its last line: `resolution->keys`, whose first key, with `caller` set to `Consulted`, is the member's key with `lenient`, and the refused key that stands in for it with `strict` | `vcrd-core/src/keys.rs` |
+| Whether each member is eligible, and which key the rules consult | `fixtures/key-set-kid-not-header-kid.jwt` | `choose_caller_key` | Step Over past `standings`: each member's `correct`, `kid_differs` and `eligible`, which is false with `strict` and true with `lenient`. Step Over past `holders`: for each listed key, what its members say of it, from which a key no eligible member holds gets its refusal. Step Over to its last line: `resolution->keys`, whose first key, with `caller` set to `Consulted`, is the member's key with `lenient`, and the refused key that stands in for it with `strict` | `vcrd-core/src/keys.rs` |
 
 Run with **vcrd: different-keys-correct**:
 
@@ -260,7 +262,7 @@ Run each row with **vcrd: pick an input**, choosing `verify` and the row's input
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| The signature check, where `verify_strict` rejects the signature | `fixtures/tampered-claim.jwt` | `eddsa` | Step Out: the value returned | `vcrd-core/src/suites/jws.rs` |
+| The signature check, where `verify_strict` rejects the signature | `fixtures/tampered-claim.jwt` | `eddsa` | Step Out, then Step Over: `outcome` is `Incorrect`, and `signature_findings`, which holds `verify.signature_invalid` | `vcrd-core/src/suites/jws.rs` |
 | The small-order check, before `verify_strict`, which would reject the signature without naming why | `fixtures/small-order-r.jwt` | `eddsa` | Step Over: `small_order` | `vcrd-core/src/suites/jws.rs` |
 | Each key's proof, the embedded key's correct where the issuer key's is incorrect, and the finding that says so (ARCHITECTURE §8, "Keys and proofs") | `fixtures/embedded-jwk.jwt` | `key_reports` | Step Over to its last line: `provenance` and `findings` | `vcrd-core/src/runner.rs` |
 
@@ -268,15 +270,15 @@ Run with **vcrd: alg-rs256**:
 
 | To see | Input | Break in | Look at | File |
 |---|---|---|---|---|
-| An RSA signature's length and range, checked before `rsa` verifies it (RFC 8017 §8.2.2) | `fixtures/alg-rs256.jwt` | `rsassa` | At the breakpoint: `algorithm`, `RS256`, and `signature`, 256 octets. Step Over: `expected`, the modulus's length in octets, and `n`, the modulus. Step Out: the value returned, `Correct` | `vcrd-core/src/suites/jws.rs` |
+| An RSA signature's length and range, checked before `rsa` verifies it (RFC 8017 §8.2.2) | `fixtures/alg-rs256.jwt` | `rsassa` | At the breakpoint: `algorithm`, `RS256`, and `signature`, 256 octets. Step Over: `expected`, the modulus's length in octets, and `n`, the modulus. Step Out, then Step Over: `outcome` is `Correct`, in `verify` | `vcrd-core/src/suites/jws.rs` |
 
 Run with **vcrd: hmac**, choosing the row's example:
 
-| To see | Input | Break in | Look at | File |
+| To see | Example | Break in | Look at | File |
 |---|---|---|---|---|
-| An HMAC key's length, then the MAC's, checked before `hmac` compares the MAC (RFC 7518 §3.2) | `fixtures/alg-hs256.jwt` | `hmac_sha2` | At the breakpoint: `algorithm`, `HS256`, `output`, 32, and `signature`, 32 octets. Step Over: `minimum`, 256 bits. Step Out: the value returned, `Correct` | `vcrd-core/src/suites/jws.rs` |
-| A key shorter than the hash's output, refused before any MAC is computed ([S2]) | `fixtures/weak-key-hs256.jwt` | `hmac_sha2` | Step Over: `minimum`, 256, and the return from the first `if`. Step Out: the value returned, `NotAttempted`, with `KeyTooShort`, `bits` 128 | `vcrd-core/src/suites/jws.rs` |
-| The finding that says what a correct MAC establishes (RFC 7515 §10.5) | `fixtures/alg-hs256.jwt` | `key_reports` | Step Over past `symmetric`: `true`, the deciding key being an `oct` key. Step Over to its last line: `findings`, which holds `SymmetricProof` | `vcrd-core/src/runner.rs` |
+| An HMAC key's length, then the MAC's, checked before `hmac` compares the MAC (RFC 7518 §3.2) | `alg-hs256` | `hmac_sha2` | At the breakpoint: `algorithm`, `HS256`, `output`, 32, and `signature`, 32 octets. Step Over: `minimum`, 256 bits. Step Out, then Step Over: `outcome` is `Correct`, in `verify` | `vcrd-core/src/suites/jws.rs` |
+| A key shorter than the hash's output, refused before any MAC is computed ([S2]) | `weak-key-hs256` | `hmac_sha2` | Step Over: `minimum`, 256, and the return from the first `if`. Step Out, then Step Over: `outcome` is `NotAttempted`, and `signature_findings`, which holds `verify.key_too_short` and `bits:128` in `detail` | `vcrd-core/src/suites/jws.rs` |
+| The finding that says what a correct MAC establishes (RFC 7515 §10.5) | `alg-hs256` | `key_reports` | Step Over past `symmetric`: `true`, the deciding key being an `oct` key. Step Over to its last line: `findings`, which holds `verify.symmetric_proof` | `vcrd-core/src/runner.rs` |
 
 The debugger shows a symmetric key's octets, in `key`, though `SymmetricKey`'s `Debug`
 leaves them out. The examples' keys are invented; a real key is a secret.
@@ -324,10 +326,10 @@ moved.
 ## Debugging tests
 
 - **vcrd-core's tests**, its unit tests and those in `vcrd-core/tests/`: use
-  rust-analyzer's Debug link above each test. It does not read `.vscode/launch.json`;
-  it builds the test and starts CodeLLDB itself. Check its Debug Console as in step 3
-  of [A first session](#a-first-session): the Debug link can load the formatters of
-  rustup's default toolchain rather than the pinned one's.
+  rust-analyzer's Debug link above each test in the source code view. It does not read
+  `.vscode/launch.json`; it builds the test and starts CodeLLDB itself. Check its
+  Debug Console as in step 3 of [A first session](#a-first-session): the Debug link can
+  load the formatters of rustup's default toolchain rather than the pinned one's.
 - **vcrd-cli's tests**, in `vcrd-cli/tests/`, run `vcrd` as a child process
   (`support::vcrd()`, through `assert_cmd`), so a breakpoint in `vcrd` is never reached
   from a test. Run the test's command line with **vcrd: pick an input**, which uses the
@@ -341,13 +343,14 @@ comes with the toolchain, beside `rustc`. It starts the first `lldb` on `PATH` a
 load the toolchain's formatters, as CodeLLDB does for a configuration with
 `"sourceLanguages": ["rust"]`.
 
-That `lldb` should be CodeLLDB's own. With Rust 1.99.1's formatters, other lldbs show some
-enums that carry data as a variant they do not hold, reading one variant's fields from the
-bytes of another. At the breakpoint of [A first session](#a-first-session), Ubuntu's lldb
-22.1.2, LLVM's own 22.1.8 and Apple's `lldb-2103.0.34.407` each showed the finding's
-`detail` as `KeySetKidRepeated{kid:"EdDSA", …}`, beside its `code`,
-`verify.algorithm_deprecated`. CodeLLDB's, `22.1.8-codelldb`, shows `AlgorithmDeprecated`,
-on Linux as on macOS.
+That `lldb` should be CodeLLDB's own. Other lldbs show some enums that carry data as a
+variant they do not hold, reading one variant's fields from the bytes of another. At the
+breakpoint of [A first session](#a-first-session), with Rust 1.101.0's formatters, Apple's
+`lldb-2103.0.37.1` showed the finding's `detail` as `KeySetKidRepeated{kid:"EdDSA", …}`,
+beside its `code`, `verify.algorithm_deprecated`, and the report's `key_set` as `Some(…)`,
+where it has none. Ubuntu's lldb 22.1.2 and LLVM's own 22.1.8 showed the same `detail`
+with Rust 1.99.1's. CodeLLDB's, `22.1.8-codelldb`, shows `AlgorithmDeprecated` with
+1.101.0's formatters, on Linux as on macOS.
 
 ### macOS
 
@@ -416,7 +419,7 @@ It builds into `$CARGO_TARGET_DIR`, `/home/ubuntu/target`. The repository's
 `target/debug/vcrd` is the host's build: lldb loads a macOS build as `(arm64)` rather
 than `(aarch64)`, and `run` fails with `error: the platform is not currently connected`.
 The container sees a change to the source as soon as it is saved; build again before the
-next session. The image takes 1.48 GB of disk, and the volumes as much as the downloads
+next session. The image takes 1.49 GB of disk, and the volumes as much as the downloads
 and the build take. To remove the image and the volumes:
 
 ```bash
@@ -432,13 +435,13 @@ The steps of [A first session](#a-first-session), with lldb's commands.
    `examples/ed25519.jwt`. On macOS:
 
    ```bash
-   rust-lldb target/debug/vcrd -- verify examples/ed25519.jwt --now 2026-10-01T00:00:00Z
+   rust-lldb target/debug/vcrd -- verify examples/ed25519.jwt --no-config --now 2026-10-01T00:00:00Z
    ```
 
    In the container:
 
    ```bash
-   rust-lldb "$CARGO_TARGET_DIR/debug/vcrd" -- verify examples/ed25519.jwt --now 2026-10-01T00:00:00Z
+   rust-lldb "$CARGO_TARGET_DIR/debug/vcrd" -- verify examples/ed25519.jwt --no-config --now 2026-10-01T00:00:00Z
    ```
 
    It prints the commands it runs before its prompt. The first imports the formatters,
@@ -446,12 +449,12 @@ The steps of [A first session](#a-first-session), with lldb's commands.
    toolchain. In the container, on arm64:
 
    ```
-   (lldb) command script import "/home/ubuntu/.rustup/toolchains/1.99.1-aarch64-unknown-linux-gnu/lib/rustlib/etc/lldb_lookup.py"
+   (lldb) command script import "/home/ubuntu/.rustup/toolchains/1.101.0-aarch64-unknown-linux-gnu/lib/rustlib/etc/lldb_lookup.py"
    (lldb) target create "/home/ubuntu/target/debug/vcrd"
    Current executable set to '/home/ubuntu/target/debug/vcrd' (aarch64).
    ```
 
-   On macOS, the toolchain is `1.99.1-aarch64-apple-darwin`, the executable is the
+   On macOS, the toolchain is `1.101.0-aarch64-apple-darwin`, the executable is the
    repository's `target/debug/vcrd`, and lldb names its architecture `(arm64)`. On x86_64
    Linux, the toolchain's name ends in `x86_64-unknown-linux-gnu`.
 

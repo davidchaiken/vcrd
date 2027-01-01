@@ -11,8 +11,9 @@ publish.workspace = true
 
 [features]
 default = ["vc-jose", "jws"]
-# VC-JOSE-COSE: a VCDM 2.0 credential secured as a compact JWS.
-vc-jose = []
+# VC-JOSE-COSE: a VCDM 2.0 credential secured as a compact JWS. It brings `url` and
+# `regex`, for VCDM 2.0's URLs and date-times, which nothing else uses.
+vc-jose = ["dep:regex", "dep:url"]
 # The JWS proof suite: verifies a JWS signature, EdDSA over Ed25519, ES256, ES384 and
 # ES512, RS256, RS384 and RS512, and PS256, PS384 and PS512, or MAC, HS256, HS384 and
 # HS512 (ARCHITECTURE §8).
@@ -30,14 +31,14 @@ hmac.workspace = true
 p256.workspace = true
 p384.workspace = true
 p521.workspace = true
-regex.workspace = true
+regex = { workspace = true, optional = true }
 rsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
 unsigned-varint.workspace = true
-url.workspace = true
+url = { workspace = true, optional = true }
 
 [lints]
 workspace = true

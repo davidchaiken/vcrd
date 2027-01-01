@@ -1322,7 +1322,20 @@ shows slice 4's enums as a variant they do not hold. If one does, research the p
 upstream before considering a report of vcrd's own; if none does, the image takes its
 lldb from Ubuntu's archive again, CodeLLDB's package leaves `docker/debugging/Dockerfile`,
 and the guide's sentences on which lldb matters change with it. The maintainer runs every
-debugger and container command.
+debugger and container command. On 2026-12-31, with 1.101 installed and the pin still at
+1.99.1, the Step Out of `keys::resolve` into `runner::verify_proofs` no longer made
+CodeLLDB's memory grow, neither at `milestone-3`'s head nor at 39433e8, where it last had
+(2026-11-25). CodeLLDB and its lldb were the same; VS Code and macOS had been updated. So
+the run under 1.101 can check the guide's sessions, not that rust-lang/rust#165113 fixed
+the growth. `runner::embedded_proof` no longer exists. On 2027-01-01, with 1.101.0's
+formatters, Apple's lldb still showed slice 4's enums as a variant they do not hold, and
+the report's `key_set` as present where there is none; CodeLLDB's showed them correctly,
+on Linux as on macOS, where the guide's first session from the command line ran as it
+describes. Ubuntu's and LLVM's lldbs were not run again (decided 2027-01-01): the
+misreading was first found on Linux and reproduced on macOS, and is checked again on
+macOS, with Apple's lldb, until it shows the enums correctly; then how to check Ubuntu's
+is worked out again. The search upstream moves to the pin's next move (milestone 6, *The
+toolchain pin*).
 The input's source in the result (decided 2026-10-22): `input.source`, `file` or `stdin`,
 and `input.path` as given on the command line, never made absolute; in JSON always, and in
 `text` and `plain` at levels 1–3 just after the status. The exception is a usage error:
@@ -1787,8 +1800,12 @@ while features are being added. The tasks known so far:
   `rust-toolchain.toml` and `rust-version` together, about every six weeks while
   development is active, with the non-blocking latest-stable CI job as early warning. Each
   move runs the debugging guide again, since the lldb formatters come with the toolchain,
-  and checks whether a stock lldb now shows the enums slice 4 found wrong. If one does,
-  CodeLLDB's package leaves the image (milestone 3, the Rust 1.101 task).
+  and checks on macOS whether Apple's lldb now shows correctly the enums slice 4 found
+  wrong, as it did not with 1.101.0's formatters. When it does, the check of Ubuntu's lldb
+  on Linux is worked out again, and if Ubuntu's shows them correctly too, CodeLLDB's
+  package leaves the image (milestone 3, the Rust 1.101 task). Until then, each move also
+  looks for a report of the problem in rust-lang/rust or LLVM, and a fix on its way,
+  before vcrd considers one of its own.
 - *The debugging image*: its apt snapshot time, its base image's digest and its CodeLLDB
   version moved together, and the debugging guide run again (milestone 2, slice 4).
   CodeLLDB on the maintainer's Mac updates itself in VS Code, so the image's version falls

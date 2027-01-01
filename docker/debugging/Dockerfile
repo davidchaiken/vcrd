@@ -41,16 +41,20 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The lldb: CodeLLDB 1.12.3's, 22.1.8-codelldb, from its package for Linux on the
-# platform being built. With Rust 1.99.1's formatters, Ubuntu's lldb, LLVM's own and
-# Apple's show some enums that carry data as a variant they do not hold; CodeLLDB's
-# shows them correctly (docs/debugging.md). If a stock lldb comes to show them
-# correctly, the image takes its lldb from Ubuntu's archive again (DEVELOPMENT-PLAN.md,
-# milestone 3, the Rust 1.101 task). Each package is pinned by the SHA-256 its
+# platform being built. Other lldbs show some enums that carry data as a variant they
+# do not hold: Ubuntu's, LLVM's own and Apple's with Rust 1.99.1's formatters, and
+# Apple's still with 1.101.0's; CodeLLDB's shows them correctly (docs/debugging.md). If a
+# stock lldb comes to show them correctly, the image takes its lldb from Ubuntu's archive
+# again (DEVELOPMENT-PLAN.md, milestone 6, "The toolchain pin"). Each package is pinned by the SHA-256 its
 # release page gives, and ADD fails if the download differs. BuildKit, Docker's
 # builder, runs only the stages the last one depends on, so only the package for the
 # platform being built is downloaded. It is mounted where it is unpacked, so that it
 # stays out of the image. (Docker's older builder would run every stage, but it cannot
 # build this file: it has neither ADD --checksum nor RUN --mount.)
+#
+# Note: vcrd-cli/tests/debugging.rs reads CodeLLDB's version in this comment and in the
+# URLs below, which must be the one docs/debugging.md's table of what is known to work
+# gives. A new version needs each package's SHA-256 from its release page too.
 FROM scratch AS codelldb-arm64
 ADD --checksum=sha256:0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101 \
     https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-arm64.vsix \
