@@ -157,12 +157,11 @@ mod helpers {
     use crate::support::{EXAMPLE, NOW, config_file, vcrd};
 
     /// The configuration from each source: a file setting `clock_skew` and
-    /// `key_set_checks`, `VCRD_ALGORITHMS`, and the flags `args` add.
-    pub fn configured(args: &[&str]) -> (std::path::PathBuf, std::process::Output) {
-        let file = config_file(
-            "configuration.toml",
-            "clock_skew = 60\nkey_set_checks = \"lenient\"\n",
-        );
+    /// `key_set_checks`, `VCRD_ALGORITHMS`, and the flags `args` add. Each test passes a
+    /// file of its own, `file`: the tests run in parallel, and one rewriting a shared file
+    /// could empty it as another test's run read it.
+    pub fn configured(file: &str, args: &[&str]) -> (std::path::PathBuf, std::process::Output) {
+        let file = config_file(file, "clock_skew = 60\nkey_set_checks = \"lenient\"\n");
         let output = vcrd()
             .args(["verify", EXAMPLE, "--now", NOW])
             .args(args)
@@ -180,7 +179,10 @@ mod helpers {
 #[test]
 fn the_configuration_is_in_every_json_result() {
     for verbosity in ["1", "2", "3"] {
-        let (file, output) = configured(&["--format", "json", "--verbosity", verbosity]);
+        let (file, output) = configured(
+            "configuration-json.toml",
+            &["--format", "json", "--verbosity", verbosity],
+        );
         let out: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             out["configuration"],
@@ -236,7 +238,8 @@ fn no_configuration_before_the_settings_are_known() {
 /// under `configuration`; level 2 shows neither, and stderr lists no values.
 #[test]
 fn the_configuration_is_a_table_in_text_and_lines_in_plain_at_level_3() {
-    let (file, text) = configured(&["--verbosity", "3"]);
+    const FILE: &str = "configuration-text-plain.toml";
+    let (file, text) = configured(FILE, &["--verbosity", "3"]);
     let stdout = String::from_utf8(text.stdout).unwrap();
     let section = stdout
         .split("\n\n")
@@ -257,7 +260,7 @@ fn the_configuration_is_a_table_in_text_and_lines_in_plain_at_level_3() {
     let stderr = String::from_utf8(text.stderr).unwrap();
     assert!(!stderr.contains("clock_skew"), "{stderr}");
 
-    let (file, plain) = configured(&["--format", "plain", "--verbosity", "3"]);
+    let (file, plain) = configured(FILE, &["--format", "plain", "--verbosity", "3"]);
     let stdout = String::from_utf8(plain.stdout).unwrap();
     for expected in [
         format!("configuration.file: {}", file.display()),
@@ -274,7 +277,7 @@ fn the_configuration_is_a_table_in_text_and_lines_in_plain_at_level_3() {
     }
 
     for format in ["text", "plain"] {
-        let (_, output) = configured(&["--format", format, "--verbosity", "2"]);
+        let (_, output) = configured(FILE, &["--format", format, "--verbosity", "2"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(
             !stdout.contains("Configuration") && !stdout.contains("configuration."),
